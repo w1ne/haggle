@@ -18,6 +18,16 @@ export default function Talk({ context }: { context: string }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const stop = useRef<() => void>(() => {});
+  const [phone, setPhone] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+
+  async function callMe() {
+    setNote("Calling…");
+    const res = await fetch("/api/callme", { method: "POST", body: JSON.stringify({ to: phone }) });
+    const r = await res.json().catch(() => ({ error: "Failed." }));
+    setNote(r.error ?? "Your phone will ring in a few seconds.");
+  }
 
   async function start() {
     setState("starting");
@@ -120,6 +130,30 @@ export default function Talk({ context }: { context: string }) {
         </div>
       )}
       {error && <p className="rounded-xl bg-zinc-950/95 px-3 py-2 text-sm text-rose-400">{error}</p>}
+      {asking && state === "idle" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            callMe();
+          }}
+          className="flex w-80 flex-col gap-2 rounded-2xl border border-white/10 bg-zinc-950/95 p-4 shadow-2xl"
+        >
+          <input
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+36 20 123 4567"
+            inputMode="tel"
+            className="rounded-xl border border-white/10 bg-transparent px-3 py-2 text-sm outline-none focus:border-lime-300"
+          />
+          <button className="rounded-xl bg-white/10 px-3 py-2 text-sm hover:bg-white/20">Call me</button>
+          {note && <p className="text-sm text-zinc-400">{note}</p>}
+        </form>
+      )}
+      {state === "idle" && (
+        <button onClick={() => setAsking(!asking)} className="text-sm text-zinc-400 underline-offset-4 hover:underline">
+          or get a phone call
+        </button>
+      )}
       <button
         onClick={() => (state === "idle" ? start() : stop.current())}
         disabled={state === "starting"}

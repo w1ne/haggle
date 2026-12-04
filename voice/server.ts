@@ -27,6 +27,7 @@ type Brief = { to: string; customer: string; job: string; email?: string; bestOf
 type Line = { who: "agent" | "them"; text: string };
 type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown };
 const calls = new Map<string, Call>();
+const rang: { to: string; at: number }[] = []; // calls we placed on request in the last hour
 
 function instructions(b: Brief) {
   if (b.inbound)
@@ -259,6 +260,27 @@ const server = createServer(async (req, res) => {
         To: body.to,
         From: env("TWILIO_FROM"),
         Twiml: `<Response><Connect><Stream url="${wss}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`,
+      });
+      call.sid = made.sid;
+      return json(res, 200, { id });
+    }
+    if (req.method === "POST" && url.pathname === "/call-me") {
+      // The customer typed their number on the site: ring them and interview them.
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, { error: "Wrong or missing secret." });
+      const { to } = await readBody(req);
+      if (!/^\+[1-9]\d{7,14}$/.test(to ?? "")) return json(res, 400, { error: "Enter the number with its country code, like +36 20 123 4567." });
+      const now = Date.now();
+      while (rang.length && now - rang[0].at > 3600_000) rang.shift();
+      if (rang.some((r) => r.to === to && now - r.at < 600_000)) return json(res, 429, { error: "We just called that number. Try again in ten minutes." });
+      if (rang.length >= 30) return json(res, 429, { error: "Too many calls right now. Try again later." });
+      rang.push({ to, at: now });
+      const id = randomUUID();
+      const call: Call = { brief: { to, customer: "", job: "", provider: env("PROVIDER", "gemini") as Brief["provider"], inbound: true }, status: "dialing", transcript: [] };
+      calls.set(id, call);
+      const made = await twilio("Calls.json", {
+        To: to,
+        From: env("TWILIO_FROM"),
+        Twiml: `<Response><Connect><Stream url="${PUBLIC_URL.replace(/^http/, "ws")}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`,
       });
       call.sid = made.sid;
       return json(res, 200, { id });
