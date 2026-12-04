@@ -1,0 +1,292 @@
+// Phone bridge: Twilio places the call and streams its audio here; we pass it to a
+// speech-to-speech model (Gemini Live or OpenAI Realtime) and play the answer back.
+//
+//   POST /call        { to, customer, job, email?, bestOffer?, provider? }  -> { id }
+//   GET  /calls/:id   -> { status, transcript, outcome }
+//   WS   /media       Twilio <Connect><Stream>
+//
+// The agent only asks for prices. It never agrees to buy or book anything.
+
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { WebSocketServer, WebSocket } from "ws";
+import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
+
+const env = (k: string, d = "") => process.env[k] ?? d;
+const PORT = Number(env("PORT", "8787"));
+const PUBLIC_URL = env("PUBLIC_URL"); // https://... reachable by Twilio
+const SECRET = env("VOICE_SECRET"); // callers of POST /call must send it
+const LANGUAGE = env("CALL_LANGUAGE", "Hungarian");
+const LANGUAGE_CODE = env("CALL_LANGUAGE_CODE", "hu-HU");
+
+type Brief = { to: string; customer: string; job: string; email?: string; bestOffer?: string; provider: "gemini" | "openai" };
+type Line = { who: "agent" | "them"; text: string };
+type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown };
+const calls = new Map<string, Call>();
+
+function instructions(b: Brief) {
+  return [
+    `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
+    `Speak only ${LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
+    `Your very first sentence must say that you are an artificial intelligence assistant calling on behalf of ${b.customer}, and that written notes of this call are being taken. If asked, confirm again that you are an AI.`,
+    `Why you are calling: ${b.job}`,
+    `Your goal is an all-in price (parts, labour, fees and tax included) and the earliest date they can do it. Ask them to send the quote in writing${b.email ? ` to ${b.email}` : ""}.`,
+    b.bestOffer
+      ? `The customer already has this real competing offer, which you may mention once to ask whether they can do better: ${b.bestOffer}`
+      : `The customer has no other offer yet, so do not claim one.`,
+    `Never invent offers, facts or deadlines. Never agree to buy, book or pay for anything: say the customer will decide after reading the written quote.`,
+    `Repeat every price and date back to confirm it. When you have the price, or they cannot give one, thank them, say goodbye, then call report_outcome.`,
+    `If you reach a recorded menu, voicemail or hold music, call report_outcome with reached_person false.`,
+  ].join("\n");
+}
+
+const OUTCOME = {
+  name: "report_outcome",
+  description: "Record the result of the call and hang up. Call it once, after saying goodbye.",
+  parameters: {
+    type: "object",
+    properties: {
+      reached_person: { type: "boolean" },
+      quoted_price: { type: "number", description: "All-in price they gave, if any" },
+      currency: { type: "string" },
+      earliest_date: { type: "string" },
+      written_quote_promised: { type: "boolean" },
+      summary: { type: "string", description: "Two sentences in English" },
+    },
+    required: ["reached_person", "summary"],
+  },
+};
+
+// ---- Audio: phone line is 8 kHz mu-law; Gemini wants 16 kHz PCM in, gives 24 kHz PCM out.
+
+const MULAW_DECODE = new Int16Array(256);
+for (let i = 0; i < 256; i++) {
+  const u = ~i & 0xff;
+  const t = ((u & 0x0f) << 3) + 0x84;
+  const s = t << ((u & 0x70) >> 4);
+  MULAW_DECODE[i] = u & 0x80 ? 0x84 - s : s - 0x84;
+}
+function mulawEncode(sample: number) {
+  const sign = sample < 0 ? 0x80 : 0;
+  let s = Math.min(32635, Math.abs(sample)) + 0x84;
+  let exp = 7;
+  for (let mask = 0x4000; (s & mask) === 0 && exp > 0; exp--, mask >>= 1);
+  return ~(sign | (exp << 4) | ((s >> (exp + 3)) & 0x0f)) & 0xff;
+}
+
+// mu-law 8 kHz -> PCM16 16 kHz, linear interpolation across chunk borders.
+function upsampler() {
+  let prev = 0;
+  return (mulaw: Buffer) => {
+    const out = Buffer.alloc(mulaw.length * 4);
+    for (let i = 0; i < mulaw.length; i++) {
+      const cur = MULAW_DECODE[mulaw[i]];
+      out.writeInt16LE((prev + cur) >> 1, i * 4);
+      out.writeInt16LE(cur, i * 4 + 2);
+      prev = cur;
+    }
+    return out;
+  };
+}
+// PCM16 24 kHz -> mu-law 8 kHz, averaging each three samples; keeps the remainder.
+function downsampler() {
+  let rest = Buffer.alloc(0);
+  return (pcm: Buffer) => {
+    const buf = Buffer.concat([rest, pcm]);
+    const n = Math.floor(buf.length / 6);
+    const out = Buffer.alloc(n);
+    for (let i = 0; i < n; i++) {
+      const o = i * 6;
+      out[i] = mulawEncode(Math.round((buf.readInt16LE(o) + buf.readInt16LE(o + 2) + buf.readInt16LE(o + 4)) / 3));
+    }
+    rest = buf.subarray(n * 6);
+    return out;
+  };
+}
+
+// ---- Twilio REST (no SDK needed)
+
+async function twilio(path: string, form: Record<string, string>) {
+  const sid = env("TWILIO_ACCOUNT_SID");
+  const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: "Basic " + Buffer.from(`${sid}:${env("TWILIO_AUTH_TOKEN")}`).toString("base64"),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams(form),
+  });
+  const body = (await res.json()) as { sid?: string; message?: string };
+  if (!res.ok) throw new Error(`Twilio: ${body.message ?? res.status}`);
+  return body;
+}
+const hangUp = (c: Call) => c.sid && twilio(`Calls/${c.sid}.json`, { Status: "completed" }).catch(() => {});
+
+// ---- One model session per call. Both providers expose the same three functions.
+
+type Model = { audioIn(mulaw: Buffer): void; close(): void };
+type Hooks = {
+  play(mulaw: Buffer): void; // send audio to the phone
+  clear(): void; // caller interrupted: drop audio not yet played
+  say(who: Line["who"], text: string): void;
+  done(outcome: unknown): void;
+};
+
+async function gemini(b: Brief, h: Hooks): Promise<Model> {
+  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
+  const up = upsampler();
+  const down = downsampler();
+  let session: Session | undefined;
+  session = await ai.live.connect({
+    model: env("GEMINI_MODEL", "gemini-4-live"),
+    config: {
+      responseModalities: [Modality.AUDIO],
+      systemInstruction: instructions(b),
+      speechConfig: { languageCode: LANGUAGE_CODE },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      tools: [{ functionDeclarations: [{ name: OUTCOME.name, description: OUTCOME.description, parametersJsonSchema: OUTCOME.parameters }] }],
+    },
+    callbacks: {
+      onmessage(m: LiveServerMessage) {
+        const c = m.serverContent;
+        if (c?.interrupted) h.clear();
+        for (const p of c?.modelTurn?.parts ?? [])
+          if (p.inlineData?.data) h.play(down(Buffer.from(p.inlineData.data, "base64")));
+        if (c?.inputTranscription?.text) h.say("them", c.inputTranscription.text);
+        if (c?.outputTranscription?.text) h.say("agent", c.outputTranscription.text);
+        for (const f of m.toolCall?.functionCalls ?? []) {
+          session?.sendToolResponse({ functionResponses: [{ id: f.id, name: f.name, response: { ok: true } }] });
+          if (f.name === OUTCOME.name) h.done(f.args);
+        }
+      },
+      onerror: (e) => console.error("gemini:", e.message),
+    },
+  });
+  session.sendRealtimeInput({ text: "The call has just been answered. Start speaking now." });
+  return {
+    audioIn: (mulaw) =>
+      session!.sendRealtimeInput({ audio: { data: up(mulaw).toString("base64"), mimeType: "audio/pcm;rate=16000" } }),
+    close: () => session!.close(),
+  };
+}
+
+async function openai(b: Brief, h: Hooks): Promise<Model> {
+  const ws = new WebSocket(`wss://api.openai.com/v1/realtime?model=${env("OPENAI_MODEL", "gpt-realtime-2.1-mini")}`, {
+    headers: { Authorization: `Bearer ${env("OPENAI_API_KEY")}` },
+  });
+  const send = (o: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o));
+  await new Promise<void>((ok, fail) => (ws.once("open", () => ok()), ws.once("error", fail)));
+  send({
+    type: "session.update",
+    session: {
+      type: "realtime",
+      instructions: instructions(b),
+      audio: {
+        input: { format: { type: "audio/pcmu" }, transcription: { model: "gpt-4o-mini-transcribe" }, turn_detection: { type: "server_vad" } },
+        output: { format: { type: "audio/pcmu" }, voice: env("OPENAI_VOICE", "marin") },
+      },
+      tools: [{ type: "function", ...OUTCOME }],
+    },
+  });
+  send({ type: "response.create" });
+  ws.on("message", (raw) => {
+    const e = JSON.parse(String(raw));
+    if (e.type === "response.output_audio.delta") h.play(Buffer.from(e.delta, "base64"));
+    else if (e.type === "input_audio_buffer.speech_started") h.clear();
+    else if (e.type === "response.output_audio_transcript.done") h.say("agent", e.transcript);
+    else if (e.type === "conversation.item.input_audio_transcription.completed") h.say("them", e.transcript);
+    else if (e.type === "response.function_call_arguments.done" && e.name === OUTCOME.name) h.done(JSON.parse(e.arguments));
+    else if (e.type === "error") console.error("openai:", e.error?.message);
+  });
+  return {
+    audioIn: (mulaw) => send({ type: "input_audio_buffer.append", audio: mulaw.toString("base64") }),
+    close: () => ws.close(),
+  };
+}
+
+// ---- HTTP + WebSocket server
+
+const json = (res: ServerResponse, code: number, body: unknown) =>
+  res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+
+async function readBody(req: IncomingMessage) {
+  let s = "";
+  for await (const chunk of req) s += chunk;
+  return JSON.parse(s || "{}");
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (req.method === "POST" && url.pathname === "/call") {
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, { error: "Wrong or missing secret." });
+      const body = await readBody(req);
+      if (!body.to || !body.customer || !body.job) return json(res, 400, { error: "Need to, customer and job." });
+      const id = randomUUID();
+      const call: Call = { brief: { provider: env("PROVIDER", "gemini"), ...body }, status: "dialing", transcript: [] };
+      calls.set(id, call);
+      const wss = PUBLIC_URL.replace(/^http/, "ws");
+      const made = await twilio("Calls.json", {
+        To: body.to,
+        From: env("TWILIO_FROM"),
+        Twiml: `<Response><Connect><Stream url="${wss}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`,
+      });
+      call.sid = made.sid;
+      return json(res, 200, { id });
+    }
+    const m = url.pathname.match(/^\/calls\/([\w-]+)$/);
+    if (req.method === "GET" && m) {
+      const c = calls.get(m[1]);
+      return c ? json(res, 200, { status: c.status, transcript: c.transcript, outcome: c.outcome }) : json(res, 404, {});
+    }
+    json(res, 404, {});
+  } catch (e) {
+    json(res, 500, { error: e instanceof Error ? e.message : "Failed." });
+  }
+});
+
+new WebSocketServer({ server, path: "/media" }).on("connection", (phone) => {
+  let model: Model | undefined;
+  let call: Call | undefined;
+  let streamSid = "";
+  const toPhone = (o: unknown) => phone.readyState === WebSocket.OPEN && phone.send(JSON.stringify(o));
+
+  phone.on("message", async (raw) => {
+    const e = JSON.parse(String(raw));
+    if (e.event === "start") {
+      streamSid = e.start.streamSid;
+      call = calls.get(e.start.customParameters?.id);
+      if (!call) return phone.close();
+      call.status = "talking";
+      const c = call;
+      const hooks: Hooks = {
+        play: (mulaw) => toPhone({ event: "media", streamSid, media: { payload: mulaw.toString("base64") } }),
+        clear: () => toPhone({ event: "clear", streamSid }),
+        say(who, text) {
+          const last = c.transcript[c.transcript.length - 1];
+          if (last?.who === who) last.text += text;
+          else c.transcript.push({ who, text });
+        },
+        done(outcome) {
+          c.outcome = outcome;
+          setTimeout(() => hangUp(c), 1500); // let the goodbye finish playing
+        },
+      };
+      try {
+        model = await (c.brief.provider === "openai" ? openai : gemini)(c.brief, hooks);
+      } catch (err) {
+        console.error("model:", err);
+        c.status = "failed";
+        hangUp(c);
+      }
+    } else if (e.event === "media") model?.audioIn(Buffer.from(e.media.payload, "base64"));
+    else if (e.event === "stop") phone.close();
+  });
+  phone.on("close", () => {
+    model?.close();
+    if (call && call.status !== "failed") call.status = "ended";
+  });
+});
+
+server.listen(PORT, () => console.log(`voice bridge on :${PORT}, provider ${env("PROVIDER", "gemini")}, public ${PUBLIC_URL || "(PUBLIC_URL not set)"}`));

@@ -24,4 +24,23 @@ npm run dev
 
 - Real: document reading, web price research with sources, the audit, the drafted messages, reply handling.
 - Manual for now: sending (opens your own email with the message filled in) and receiving (you paste the reply).
-- Not built yet: sending and receiving email from the agent's own address, phone calls.
+- Not built yet: sending and receiving email from the agent's own address.
+- Written, never run on a real call: the phone agent in `voice/` (needs Twilio and a Gemini or OpenAI key).
+
+## Phone agent (`voice/`)
+
+A small server that lets a speech-to-speech model talk on a phone call. Twilio places the call and streams the audio; the server passes it to Gemini Live (default) or OpenAI Realtime and plays the answer back. The agent only asks for prices and never agrees to buy.
+
+```
+cd voice
+cp .env.example .env    # fill in Twilio, model key, PUBLIC_URL, VOICE_SECRET
+npm install
+npm start
+curl -X POST localhost:8787/call -H "x-voice-secret: $VOICE_SECRET" -H "content-type: application/json" \
+  -d '{"to":"+36...","customer":"Anna","job":"Front brake pads for a 2018 Skoda Octavia"}'
+curl localhost:8787/calls/<id>     # transcript and outcome
+```
+
+Set `PROVIDER=openai` to switch model, and `CALL_LANGUAGE=English CALL_LANGUAGE_CODE=en-US` to test in English.
+
+Research behind the choices: `reports/Hungarian voice agent call stack.md`.
