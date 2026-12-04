@@ -353,4 +353,46 @@ new WebSocketServer({ server, path: "/media" }).on("connection", (phone) => {
   });
 });
 
+// Twilio's trial WhatsApp sender has no "message comes in" address to set, so on a trial we ask
+// Twilio for new incoming messages every few seconds instead. Same handler either way.
+if (env("WHATSAPP_POLL")) {
+  const sid = env("TWILIO_ACCOUNT_SID");
+  const auth = { Authorization: "Basic " + Buffer.from(`${sid}:${env("TWILIO_AUTH_TOKEN")}`).toString("base64") };
+  const api = "https://api.twilio.com";
+  const me = env("TWILIO_WHATSAPP_FROM");
+  const seen = new Set<string>();
+  let first = true;
+  type Msg = { sid: string; direction: string; from: string; body: string; num_media: string; subresource_uris: { media: string } };
+  const say = async (to: string, body: string) => {
+    for (let i = 0; i < body.length; i += 1500) await twilio("Messages.json", { From: me, To: to, Body: body.slice(i, i + 1500) });
+  };
+  const poll = async () => {
+    try {
+      const res = await fetch(`${api}/2010-04-01/Accounts/${sid}/Messages.json?To=${encodeURIComponent(me)}&PageSize=20`, { headers: auth });
+      const { messages = [] } = (await res.json()) as { messages?: Msg[] };
+      for (const m of messages.reverse()) {
+        if (seen.has(m.sid)) continue;
+        seen.add(m.sid);
+        if (first || m.direction !== "inbound" || /^join /i.test(m.body)) continue;
+        const p: Record<string, string> = { From: m.from, Body: m.body, NumMedia: m.num_media };
+        if (Number(m.num_media) > 0) {
+          const list = (await (await fetch(api + m.subresource_uris.media, { headers: auth })).json()) as {
+            media_list: { uri: string; content_type: string }[];
+          };
+          list.media_list.forEach((x, i) => {
+            p[`MediaUrl${i}`] = api + x.uri.replace(/\.json$/, "");
+            p[`MediaContentType${i}`] = x.content_type;
+          });
+        }
+        whatsapp(p, say).catch((e) => console.error("whatsapp", e));
+      }
+      first = false;
+    } catch (e) {
+      console.error("poll", e);
+    }
+    setTimeout(poll, 3000);
+  };
+  poll();
+}
+
 server.listen(PORT, () => console.log(`voice bridge on :${PORT}, provider ${env("PROVIDER", "gemini")}, public ${PUBLIC_URL || "(PUBLIC_URL not set)"}`));
