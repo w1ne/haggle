@@ -85,6 +85,7 @@ export async function POST(req: Request) {
 
         const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: brief }];
         let notes = "";
+        const seen = new Set<string>();
         for (let turn = 0; turn < 4; turn++) {
           const run = client.beta.messages.stream({
             model: MODEL,
@@ -102,7 +103,10 @@ export async function POST(req: Request) {
           run.on("contentBlock", (block) => {
             if (block.type === "server_tool_use" && block.name === "web_search") {
               const query = (block.input as { query?: string }).query;
-              if (query) send({ t: "search", query });
+              if (query && !seen.has(query)) {
+                seen.add(query);
+                send({ t: "search", query });
+              }
             }
           });
           const msg = await run.finalMessage();
@@ -115,7 +119,7 @@ export async function POST(req: Request) {
         send({ t: "step", label: "Writing the audit and your messages" });
         const judged = await client.messages.parse({
           model: MODEL,
-          max_tokens: 32000,
+          max_tokens: 20000,
           output_config: { effort: "medium", format: zodOutputFormat(Audit) },
           messages: [
             {
