@@ -50,3 +50,7 @@ Research behind the choices: `reports/Hungarian voice agent call stack.md`.
 `voice/whatsapp.ts` puts the same agent in a WhatsApp chat: send a contract or quote (photo, PDF, pasted text or a voice note), get the audit, reply `send` for the message to the other side, then forward their answer to get the next round. It only writes to the customer; the customer sends messages to the other side.
 
 It runs inside the voice server (`POST /whatsapp`) and needs the Twilio settings in `voice/.env`. Point the Twilio WhatsApp sandbox's "when a message comes in" address at `PUBLIC_URL/whatsapp`. Tested as a simulated conversation against the live site; not yet through Twilio.
+
+The chat is run by an agent with tools, not a script: it decides when to check the document, write the message, read the other side's answer, ring the customer or phone the other side. Amounts always come from the tools, never from the model. It also takes WhatsApp straight from Meta (`/meta`) and, on a Twilio trial, by polling.
+
+The site has a "Talk to Haggle" button (Gemini Live in the browser, `web/app/talk.tsx`) and "get a phone call", which asks the agent server to ring the number.

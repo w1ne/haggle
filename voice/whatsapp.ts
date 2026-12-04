@@ -1,8 +1,8 @@
-// The agent in a WhatsApp chat. The customer sends a contract or quote (photo, PDF, pasted text
-// or a voice note), gets the audit back, asks for the message to the other side, then forwards
-// the other side's answer and gets the next round.
+// The agent in a WhatsApp chat. It reads what the customer writes or sends (photo, PDF, pasted
+// text, voice note) and decides for itself what to do with its tools: check the document, write
+// the message for the other side, read their answer, ring the customer, or phone the other side.
 //
-// It only ever writes to the customer. Messages to the other side are sent by the customer.
+// It only ever writes to the customer. Written messages to the other side are sent by the customer.
 
 import { createHmac } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
@@ -11,7 +11,16 @@ import { money, termValue, won, type Audit, type Extraction, type ReplyReview } 
 const env = (k: string, d = "") => process.env[k] ?? d;
 const WEB = env("WEB_URL", "https://haggle.shylenkoa.workers.dev");
 
-type Chat = { extraction?: Extraction; audit?: Audit; sent?: string; review?: ReplyReview; busy?: boolean };
+type Chat = {
+  history: unknown[]; // the conversation with the agent, tool calls included
+  files?: { data: Buffer; type: string }[]; // the document waiting to be checked
+  pasted?: string;
+  extraction?: Extraction;
+  audit?: Audit;
+  sent?: string;
+  review?: ReplyReview;
+  busy?: boolean;
+};
 const chats = new Map<string, Chat>();
 
 export type Send = (to: string, body: string) => Promise<unknown>;
@@ -164,59 +173,160 @@ async function reply(c: Chat, theirs: string) {
     .join("\n\n");
 }
 
-// One incoming WhatsApp message. Answers through `send`, possibly several times.
-export async function whatsapp(p: Record<string, string>, send: Send) {
+// What the agent may do on the phone. The server supplies it.
+export type Phone = {
+  callCustomer(to: string): Promise<unknown>;
+  callOtherSide(
+    brief: { to: string; customer: string; job: string; asks: string[] },
+    report: (text: string) => void,
+  ): Promise<unknown>;
+};
+
+const TOOLS = [
+  {
+    name: "check_document",
+    description:
+      "Read the document the customer sent (the attached file, or the pasted text), research the law and the market, and price every clause. Takes about two minutes. The full result is sent to the customer for you; you get a copy.",
+    input_schema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "message_for_other_side",
+    description: "Send the customer the current message to forward to the other side, ready to copy. Use it when they want to start or continue negotiating in writing.",
+    input_schema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "read_their_reply",
+    description: "Work out where each clause stands after the other side answered, and write the next message. Pass the other side's answer exactly as the customer forwarded it. The result is sent to the customer for you.",
+    input_schema: { type: "object", properties: { reply: { type: "string" } }, required: ["reply"] },
+  },
+  {
+    name: "call_customer",
+    description: "Ring the customer's phone now so they can talk it through by voice. Only when they ask for a call.",
+    input_schema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "call_other_side",
+    description:
+      "Phone the other side and negotiate the clause changes by voice, as an AI assistant calling for the customer. Only after the customer has clearly told you to call and given the number and the name to call on behalf of. The call never agrees to sign or pay. The result is sent to the customer when the call ends.",
+    input_schema: {
+      type: "object",
+      properties: {
+        phone: { type: "string", description: "With country code, like +36201234567" },
+        customer_name: { type: "string" },
+      },
+      required: ["phone", "customer_name"],
+    },
+  },
+];
+
+const SYSTEM = `You are Haggle, an AI agent that lives in WhatsApp and negotiates contracts and quotes for the person writing to you. They send a document before signing or paying; you find what it really costs, then get it changed.
+
+You act through your tools. Decide yourself which to use; do not ask permission for reading or checking. Ask first only before phoning anyone.
+- A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
+- They want to push back in writing: message_for_other_side.
+- They forward what the other side answered: read_their_reply with that text.
+- They want to talk: call_customer. They want you to phone the other side: call_other_side, once you have the number and their name.
+
+Write like a person on WhatsApp: short, plain, in the customer's language, no headings. *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
+
+async function claude(messages: unknown[]) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: env("AGENT_MODEL", "claude-opus-5-5"), max_tokens: 1500, system: SYSTEM, tools: TOOLS, messages }),
+  });
+  const body = (await res.json()) as { content?: any[]; stop_reason?: string; error?: { message: string } };
+  if (!res.ok || !body.content) throw new Error(body.error?.message ?? "The agent is not reachable right now.");
+  return body as { content: any[]; stop_reason: string };
+}
+
+// One incoming WhatsApp message. The agent answers through `send`, possibly several times.
+export async function whatsapp(p: Record<string, string>, send: Send, phone?: Phone) {
   const from = p.From;
-  const c = chats.get(from) ?? {};
+  const c: Chat = chats.get(from) ?? { history: [] };
   chats.set(from, c);
   if (c.busy) return send(from, "Still working on the last one. One moment.");
   c.busy = true;
   try {
     let text = (p.Body ?? "").trim();
     const type = p.MediaContentType0 ?? "";
-    const hasFile = Number(p.NumMedia ?? 0) > 0;
-
-    if (hasFile && type.startsWith("audio/")) {
-      text = await transcribe(await media(p.MediaUrl0), type);
-      if (!text) return await send(from, "I could not make out the voice message. Try again, or type it.");
-    }
-
-    if ((hasFile && !type.startsWith("audio/")) || (!c.audit && text.length > 300)) {
-      await send(from, "Got it. Reading it and checking the law and the market. About two minutes.");
-      const form = new FormData();
-      if (hasFile) {
-        const n = Number(p.NumMedia);
-        for (let i = 0; i < n; i++) {
-          const t = p[`MediaContentType${i}`];
-          form.append("files", new Blob([await media(p[`MediaUrl${i}`])], { type: t }), `document-${i}`);
-        }
-        form.append("text", text);
-      } else form.append("text", text);
-      Object.assign(c, await audit(form), { sent: undefined, review: undefined });
-      return await send(from, report(c.extraction!, c.audit!));
-    }
-
-    if (!c.audit)
-      return await send(
-        from,
-        "Hi, I'm Haggle. Send me a photo or PDF of a contract before you sign it, or a quote before you pay it. I'll tell you what it really costs and negotiate it down with you.",
-      );
-
-    if (/^(send|go|yes|ok|küld|mehet)\b/i.test(text) && text.length < 20) {
-      c.sent = c.sent ?? c.audit.counterOffer.body;
-      await send(from, `Copy this and send it to ${c.extraction!.vendor.name}:`);
-      return await send(from, c.sent);
-    }
-    if (/^(new|reset|start over)\b/i.test(text) && text.length < 20) {
+    const n = Number(p.NumMedia ?? 0);
+    if (n > 0 && type.startsWith("audio/")) text = `(voice message) ${await transcribe(await media(p.MediaUrl0), type)}`;
+    else if (n > 0) {
+      c.files = [];
+      for (let i = 0; i < n; i++) c.files.push({ data: await media(p[`MediaUrl${i}`]), type: p[`MediaContentType${i}`] });
+      text = `[The customer attached ${n} file(s): ${c.files.map((f) => f.type).join(", ")}]\n${text}`;
+    } else if (text.length > 300 && !c.audit) c.pasted = text;
+    if (/^(new|reset|start over)$/i.test(text)) {
       chats.delete(from);
       return await send(from, "Cleared. Send me the next document.");
     }
 
-    await send(from, "Reading their answer.");
-    return await send(from, await reply(c, text));
+    c.history.push({ role: "user", content: text || "(empty message)" });
+    for (let step = 0; step < 6; step++) {
+      const r = await claude(c.history.slice(-30));
+      c.history.push({ role: "assistant", content: r.content });
+      for (const b of r.content) if (b.type === "text" && b.text.trim()) await send(from, b.text.trim());
+      if (r.stop_reason !== "tool_use") break;
+      const results = [];
+      for (const b of r.content) {
+        if (b.type !== "tool_use") continue;
+        let out: string;
+        try {
+          out = await act(c, b.name, b.input ?? {}, from, send, phone);
+        } catch (e) {
+          out = `FAILED: ${e instanceof Error ? e.message : "unknown error"}`;
+        }
+        results.push({ type: "tool_result", tool_use_id: b.id, content: out });
+      }
+      c.history.push({ role: "user", content: results });
+    }
   } catch (e) {
     return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
   } finally {
     c.busy = false;
   }
+}
+
+async function act(c: Chat, name: string, input: any, from: string, send: Send, phone?: Phone) {
+  const number = "+" + from.replace(/\D/g, "");
+  if (name === "check_document") {
+    if (!c.files?.length && !c.pasted) return "FAILED: no document yet. Ask the customer to send a photo, a PDF or the text.";
+    const form = new FormData();
+    for (const [i, f] of (c.files ?? []).entries()) form.append("files", new Blob([new Uint8Array(f.data)], { type: f.type }), `document-${i}`);
+    form.append("text", c.pasted ?? "");
+    Object.assign(c, await audit(form), { sent: undefined, review: undefined, files: undefined, pasted: undefined });
+    const text = report(c.extraction!, c.audit!);
+    await send(from, text);
+    return `Sent to the customer:\n${text}`;
+  }
+  if (!c.audit) return "FAILED: no document has been checked yet.";
+  if (name === "message_for_other_side") {
+    c.sent = c.sent ?? c.audit.counterOffer.body;
+    await send(from, c.sent);
+    return "The message was sent to the customer as its own WhatsApp message, ready to forward. Do not repeat it.";
+  }
+  if (name === "read_their_reply") {
+    const text = await reply(c, String(input.reply ?? ""));
+    await send(from, text);
+    return `Sent to the customer:\n${text}`;
+  }
+  if (!phone) return "FAILED: phone calls are not available.";
+  if (name === "call_customer") {
+    await phone.callCustomer(number);
+    return "Their phone is ringing.";
+  }
+  if (name === "call_other_side") {
+    await phone.callOtherSide(
+      {
+        to: String(input.phone).replace(/[^\d+]/g, ""),
+        customer: String(input.customer_name),
+        job: `${c.extraction!.title}. ${c.extraction!.summary}`,
+        asks: c.audit.termFlags.map((f) => f.ask),
+      },
+      (t) => void send(from, t),
+    );
+    return "The call is being placed. The customer gets the result when it ends.";
+  }
+  return "FAILED: unknown tool.";
 }

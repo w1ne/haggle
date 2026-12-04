@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { metaMessages, metaSend, metaSigned, signed, whatsapp } from "./whatsapp.ts";
+import { metaMessages, metaSend, metaSigned, signed, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -25,7 +25,7 @@ type Brief = { to: string; customer: string; job: string; email?: string; bestOf
   inbound?: boolean; // the customer rang us: listen to what they need instead of calling a business
 };
 type Line = { who: "agent" | "them"; text: string };
-type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown };
+type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown; onDone?: (outcome: any) => void };
 const calls = new Map<string, Call>();
 const rang: { to: string; at: number }[] = []; // calls we placed on request in the last hour
 
@@ -236,6 +236,27 @@ async function openai(b: Brief, h: Hooks): Promise<Model> {
 
 // ---- HTTP + WebSocket server
 
+// Rings a number and connects the call to the model.
+async function dial(brief: Omit<Brief, "provider">, onDone?: Call["onDone"]) {
+  const id = randomUUID();
+  const call: Call = { brief: { provider: env("PROVIDER", "gemini") as Brief["provider"], ...brief }, status: "dialing", transcript: [], onDone };
+  calls.set(id, call);
+  const made = await twilio("Calls.json", {
+    To: brief.to,
+    From: env("TWILIO_FROM"),
+    Twiml: `<Response><Connect><Stream url="${PUBLIC_URL.replace(/^http/, "ws")}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`,
+  });
+  call.sid = made.sid;
+  return id;
+}
+
+// What the WhatsApp agent may do on the phone.
+const phone: Phone = {
+  callCustomer: (to) => dial({ to, customer: "", job: "", inbound: true }),
+  callOtherSide: (b, report) =>
+    dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`)),
+};
+
 const json = (res: ServerResponse, code: number, body: unknown) =>
   res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 
@@ -274,7 +295,7 @@ const server = createServer(async (req, res) => {
       for await (const chunk of req) raw += chunk;
       if (!metaSigned(raw, String(req.headers["x-hub-signature-256"] ?? ""))) return json(res, 403, {});
       res.writeHead(200).end();
-      for (const p of metaMessages(JSON.parse(raw || "{}"))) whatsapp(p, metaSend).catch((e) => console.error("whatsapp", e));
+      for (const p of metaMessages(JSON.parse(raw || "{}"))) whatsapp(p, metaSend, phone).catch((e) => console.error("whatsapp", e));
       return;
     }
     if (req.method === "POST" && url.pathname === "/call-me") {
@@ -325,7 +346,7 @@ const server = createServer(async (req, res) => {
       const from = env("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"); // Twilio's shared sandbox number by default
       whatsapp(params, async (to, body) => {
         for (let i = 0; i < body.length; i += 1500) await twilio("Messages.json", { From: from, To: to, Body: body.slice(i, i + 1500) });
-      }).catch((e) => console.error("whatsapp", e));
+      }, phone).catch((e) => console.error("whatsapp", e));
       return;
     }
     const m = url.pathname.match(/^\/calls\/([\w-]+)$/);
@@ -363,6 +384,7 @@ new WebSocketServer({ server, path: "/media" }).on("connection", (phone) => {
         },
         done(outcome) {
           c.outcome = outcome;
+          c.onDone?.(outcome);
           if (c.brief.inbound)
             twilio("Messages.json", {
               From: env("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"),
@@ -419,7 +441,7 @@ if (env("WHATSAPP_POLL")) {
             p[`MediaContentType${i}`] = x.content_type;
           });
         }
-        whatsapp(p, say).catch((e) => console.error("whatsapp", e));
+        whatsapp(p, say, phone).catch((e) => console.error("whatsapp", e));
       }
       first = false;
     } catch (e) {
