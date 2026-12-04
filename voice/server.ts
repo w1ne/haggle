@@ -19,7 +19,9 @@ const SECRET = env("VOICE_SECRET"); // callers of POST /call must send it
 const LANGUAGE = env("CALL_LANGUAGE", "Hungarian");
 const LANGUAGE_CODE = env("CALL_LANGUAGE_CODE", "hu-HU");
 
-type Brief = { to: string; customer: string; job: string; email?: string; bestOffer?: string; provider: "gemini" | "openai" };
+type Brief = { to: string; customer: string; job: string; email?: string; bestOffer?: string; provider: "gemini" | "openai"
+  asks?: string[]; // contract changes to ask for; when set, the call is about terms, not a price
+};
 type Line = { who: "agent" | "them"; text: string };
 type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown };
 const calls = new Map<string, Call>();
@@ -30,11 +32,13 @@ function instructions(b: Brief) {
     `Speak only ${LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
     `Your very first sentence must say that you are an artificial intelligence assistant calling on behalf of ${b.customer}, and that written notes of this call are being taken. If asked, confirm again that you are an AI.`,
     `Why you are calling: ${b.job}`,
-    `Your goal is an all-in price (parts, labour, fees and tax included) and the earliest date they can do it. Ask them to send the quote in writing${b.email ? ` to ${b.email}` : ""}.`,
+    b.asks?.length
+      ? `Your goal is to go through these requested contract changes one at a time, in this order, and for each learn whether they accept it, refuse it, or propose something else:\n${b.asks.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nAsk them to send the revised contract in writing${b.email ? ` to ${b.email}` : ""}.`
+      : `Your goal is an all-in price (parts, labour, fees and tax included) and the earliest date they can do it. Ask them to send the quote in writing${b.email ? ` to ${b.email}` : ""}.`,
     b.bestOffer
       ? `The customer already has this real competing offer, which you may mention once to ask whether they can do better: ${b.bestOffer}`
       : `The customer has no other offer yet, so do not claim one.`,
-    `Never invent offers, facts or deadlines. Never agree to buy, book or pay for anything: say the customer will decide after reading the written quote.`,
+    `Never invent offers, facts or deadlines. Never agree to buy, book, sign or pay for anything: say the customer will decide after reading it in writing.`,
     `Repeat every price and date back to confirm it. When you have the price, or they cannot give one, thank them, say goodbye, then call report_outcome.`,
     `If you reach a recorded menu, voicemail or hold music, call report_outcome with reached_person false.`,
   ].join("\n");
@@ -51,6 +55,18 @@ const OUTCOME = {
       currency: { type: "string" },
       earliest_date: { type: "string" },
       written_quote_promised: { type: "boolean" },
+      terms: {
+        type: "array",
+        description: "For a call about contract changes: where each requested change stands, in the order asked",
+        items: {
+          type: "object",
+          properties: {
+            outcome: { type: "string", enum: ["accepted", "partly", "refused", "unanswered"] },
+            note: { type: "string", description: "What they said or proposed, in English" },
+          },
+          required: ["outcome"],
+        },
+      },
       summary: { type: "string", description: "Two sentences in English" },
     },
     required: ["reached_person", "summary"],
