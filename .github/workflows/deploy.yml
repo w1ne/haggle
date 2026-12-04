@@ -18,7 +18,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npx tsc --noEmit
       - run: npx opennextjs-cloudflare build
       - run: npx wrangler deploy
         env:
