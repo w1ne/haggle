@@ -7,8 +7,9 @@ export const Extraction = z.object({
   summary: z.string().describe("One sentence: what is being sold, to whom, for how much"),
   language: z.string().describe("Language of the document, e.g. 'Hungarian'"),
   currency: z.string().describe("ISO 4217 code, e.g. HUF, EUR, USD"),
+  termMonths: z.number().nullable().describe("Length of the contract in months, if it has a fixed term"),
   vendor: z.object({
-    name: z.string(),
+    name: z.string().describe("The other party: seller, landlord, employer, provider"),
     email: z.string().nullable(),
     phone: z.string().nullable(),
     location: z.string().nullable().describe("City or address if stated"),
@@ -31,6 +32,13 @@ export const Extraction = z.object({
 });
 export type Extraction = z.infer<typeof Extraction>;
 
+// A money figure the model reads off the document. Code multiplies it, the model never does.
+export const Cost = z.object({
+  amount: z.number().describe("Amount per payment, document currency"),
+  times: z.number().describe("How many times it is paid over the contract: 1 for a one-off, the number of months for a monthly charge"),
+});
+export type Cost = z.infer<typeof Cost>;
+
 // The model's judgement of each line, plus the messages to send.
 export const Audit = z.object({
   headline: z
@@ -49,8 +57,16 @@ export const Audit = z.object({
   termFlags: z.array(
     z.object({
       label: z.string(),
+      quote: z.string().nullable().describe("The clause as written, shortened to its operative words, in the document's language"),
       risk: z.string().describe("What it can cost the customer"),
-      ask: z.string().describe("What to ask the vendor to change"),
+      ask: z.string().describe("What to ask the other side to change"),
+      wording: z.string().nullable().describe("Replacement clause text to propose, in the document's language"),
+      fallback: z.string().nullable().describe("The least the customer should settle for"),
+      certain: z
+        .boolean()
+        .describe("true if the customer pays this for sure under the contract; false if only when something happens (penalty, deposit, late fee)"),
+      now: Cost.nullable().describe("What the clause costs as written, from figures in the document. null if it cannot be put in money."),
+      asked: Cost.nullable().describe("What it would cost if the ask is accepted. Amount 0 if the ask is to remove it. null when 'now' is null."),
     }),
   ),
   leverage: z.array(z.string()).describe("Facts the customer can use in the negotiation"),
@@ -81,6 +97,15 @@ export type Audit = z.infer<typeof Audit>;
 export const ReplyReview = z.object({
   offerTotal: z.number().nullable().describe("All-in price now on the table from this vendor"),
   summary: z.string().describe("One sentence: what they said"),
+  terms: z
+    .array(
+      z.object({
+        index: z.number().describe("Index into the flagged terms, starting at 0"),
+        outcome: z.enum(["accepted", "partly", "refused", "unanswered"]),
+        agreed: Cost.nullable().describe("For 'partly': what the clause costs under their counter-proposal"),
+      }),
+    )
+    .describe("Where each flagged term stands after this reply. One entry per flagged term; empty if none were flagged."),
   recommendation: z.enum(["accept", "counter", "drop"]),
   reasoning: z.string(),
   nextMessage: z.object({
@@ -99,7 +124,32 @@ export type Money = {
   overpayHigh: number; // against the low end of fair
   fairTotal: number; // total minus conservative overpay
   score: number; // 0 fair .. 100 rip-off
+  extraCost: number; // certain cost of flagged terms, above what was asked for
+  atRisk: number; // the same for terms that only bite if something happens
+  stake: number; // overpayLow + extraCost
 };
+
+const amt = (c: Cost | null | undefined) => (c ? c.amount * c.times : 0);
+type Flag = Audit["termFlags"][number];
+
+// What changing one term is worth: cost as written minus cost as asked.
+export const termValue = (f: Flag) => (f.now ? Math.max(0, amt(f.now) - amt(f.asked)) : 0);
+
+// What the other side has conceded so far, from the latest reading of their reply.
+export function won(a: Audit, r: ReplyReview | null) {
+  let saved = 0;
+  let protectedAmount = 0;
+  let agreed = 0;
+  for (const t of r?.terms ?? []) {
+    const f = a.termFlags[t.index];
+    if (!f || (t.outcome !== "accepted" && t.outcome !== "partly")) continue;
+    agreed++;
+    const v = t.outcome === "accepted" ? termValue(f) : f.now && t.agreed ? Math.max(0, amt(f.now) - amt(t.agreed)) : 0;
+    if (f.certain) saved += v;
+    else protectedAmount += v;
+  }
+  return { saved, protected: protectedAmount, agreed };
+}
 
 export function money(x: Extraction, a: Audit): Money {
   const linesSum = x.lines.reduce((s, l) => s + l.total, 0);
@@ -114,6 +164,8 @@ export function money(x: Extraction, a: Audit): Money {
   }
   overpayHigh = Math.max(overpayHigh, overpayLow);
   const share = total > 0 ? overpayLow / total : 0;
+  const extraCost = a.termFlags.filter((f) => f.certain).reduce((s, f) => s + termValue(f), 0);
+  const atRisk = a.termFlags.filter((f) => !f.certain).reduce((s, f) => s + termValue(f), 0);
   return {
     total,
     linesSum,
@@ -122,6 +174,9 @@ export function money(x: Extraction, a: Audit): Money {
     overpayHigh,
     fairTotal: total - overpayLow,
     score: Math.min(100, Math.round(share * 250)), // 40% overpay = 100
+    extraCost,
+    atRisk,
+    stake: overpayLow + extraCost,
   };
 }
 

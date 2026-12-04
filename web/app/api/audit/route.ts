@@ -55,7 +55,7 @@ export async function POST(req: Request) {
                 ...docs,
                 {
                   type: "text",
-                  text: "Extract this quote, bill or contract exactly as printed. Copy every priced line; do not merge, drop or recalculate lines. Use null where the document does not say.",
+                  text: "Extract this quote, bill or contract exactly as printed. Copy every priced line; do not merge, drop or recalculate lines. For a contract, list every clause that affects money, duration, renewal, termination, penalties, deposits or liability under terms, quoting its operative words in the detail. Use null where the document does not say.",
                 },
               ],
             },
@@ -67,8 +67,15 @@ export async function POST(req: Request) {
 
         // 2. Research fair prices and competitors on the web.
         send({ t: "step", label: "Checking prices and finding competitors" });
-        const brief =
-          `A customer was given this ${extraction.docType} and wants to pay less.\n` +
+        const isContract = extraction.docType === "contract";
+        const brief = isContract
+          ? `A customer was given this contract and has not signed it yet. They want fairer terms.\n` +
+            (goal ? `Their goal: ${goal}\n` : "") +
+            (place ? `They are in: ${place}\n` : "") +
+            `\nExtracted document:\n${JSON.stringify(extraction, null, 2)}\n\n` +
+            `Research it on the web. For each clause that costs the customer money or limits them, find what the law in their country says (caps, mandatory rights, notice periods) and what is normal market practice for this kind of contract, and keep the source URLs. ` +
+            `Report short plain notes: which clauses are unusual, one-sided or unenforceable, what a fair version looks like, and what the other side commonly accepts. Say plainly when you could not find a reference. This is information for the customer, not legal advice.`
+          : `A customer was given this ${extraction.docType} and wants to pay less.\n` +
           (goal ? `Their goal: ${goal}\n` : "") +
           (place ? `They are in: ${place}\n` : "") +
           `\nExtracted document:\n${JSON.stringify(extraction, null, 2)}\n\n` +
@@ -117,6 +124,9 @@ export async function POST(req: Request) {
                 `You are helping a customer negotiate a ${extraction.docType}.\n` +
                 (goal ? `Their goal: ${goal}\n` : "") +
                 `\nExtracted document:\n${JSON.stringify(extraction, null, 2)}\n\nResearch notes:\n${notes}\n\n` +
+                (isContract
+                  ? `This is an unsigned contract. Flag every clause worth changing under termFlags, most valuable first: quote it, say what it can cost, what to ask for, the replacement wording and a fallback. Where the cost follows from figures in the document, fill 'now' and 'asked' with the per-payment amount and how many times it is paid; do not multiply or add them up. Count each charge once: if a fee is flagged as a term, mark its priced line 'fair' so it is not counted twice. Leave competitors empty unless switching provider is realistic. The counter-offer is one message to the other side listing the requested changes in order. `
+                  : "") +
                 `Give a verdict for every extracted line, by index. Only give a fair range you can back with the notes or with well-known market prices; otherwise use "unclear" with nulls. Do not add up totals: the app does the arithmetic. ` +
                 `Write the counter-offer to the current vendor and the request for quotes to competitors as the customer would send them: polite, specific, short, in ${extraction.language}, asking for a written all-in price. Never invent facts, competing offers or deadlines. ` +
                 `List only competitors that appear in the research notes.`,
