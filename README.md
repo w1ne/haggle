@@ -44,3 +44,9 @@ curl localhost:8787/calls/<id>     # transcript and outcome
 Set `PROVIDER=openai` to switch model, and `CALL_LANGUAGE=English CALL_LANGUAGE_CODE=en-US` to test in English.
 
 Research behind the choices: `reports/Hungarian voice agent call stack.md`.
+
+## WhatsApp agent
+
+`voice/whatsapp.ts` puts the same agent in a WhatsApp chat: send a contract or quote (photo, PDF, pasted text or a voice note), get the audit, reply `send` for the message to the other side, then forward their answer to get the next round. It only writes to the customer; the customer sends messages to the other side.
+
+It runs inside the voice server (`POST /whatsapp`) and needs the Twilio settings in `voice/.env`. Point the Twilio WhatsApp sandbox's "when a message comes in" address at `PUBLIC_URL/whatsapp`. Tested as a simulated conversation against the live site; not yet through Twilio.

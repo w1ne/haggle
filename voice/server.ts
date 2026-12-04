@@ -10,6 +10,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { signed, whatsapp } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -250,6 +251,18 @@ const server = createServer(async (req, res) => {
       });
       call.sid = made.sid;
       return json(res, 200, { id });
+    }
+    if (req.method === "POST" && url.pathname === "/whatsapp") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const params = Object.fromEntries(new URLSearchParams(raw));
+      if (!signed(`${PUBLIC_URL}/whatsapp`, params, String(req.headers["x-twilio-signature"] ?? ""))) return json(res, 403, {});
+      res.writeHead(200, { "Content-Type": "text/xml" }).end("<Response/>");
+      const from = env("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"); // Twilio's shared sandbox number by default
+      whatsapp(params, async (to, body) => {
+        for (let i = 0; i < body.length; i += 1500) await twilio("Messages.json", { From: from, To: to, Body: body.slice(i, i + 1500) });
+      }).catch((e) => console.error("whatsapp", e));
+      return;
     }
     const m = url.pathname.match(/^\/calls\/([\w-]+)$/);
     if (req.method === "GET" && m) {
