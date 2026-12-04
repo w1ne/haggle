@@ -128,7 +128,7 @@ export async function POST(req: Request) {
       } catch (err) {
         const message =
           err instanceof Anthropic.AuthenticationError || String(err).includes("authentication method")
-            ? "No valid Claude API key on the server. Set ANTHROPIC_API_KEY in web/.env.local."
+            ? "Live audits are not switched on here yet (the server has no Claude API key). Try the example below."
             : err instanceof Error
               ? err.message
               : "Something went wrong.";

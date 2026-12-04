@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { money, type Audit, type Extraction, type ReplyReview, type StreamEvent } from "@/lib/schema";
+import { money, type Audit, type Extraction, type Money, type ReplyReview, type StreamEvent } from "@/lib/schema";
+import { exampleAudit, exampleExtraction } from "@/lib/example";
 
 type Lane = {
   id: string;
@@ -17,12 +18,15 @@ type Lane = {
   reply: string;
   review: ReplyReview | null;
   busy: boolean;
+  open: boolean;
 };
 
 type Feed = { kind: "step" | "search" | "note"; text: string };
 type Saved = { extraction: Extraction; audit: Audit; lanes: Lane[] };
 
 const KEY = "haggle:v1";
+const EX = money(exampleExtraction, exampleAudit);
+const exFmt = (n: number) => new Intl.NumberFormat("en", { style: "currency", currency: "HUF", maximumFractionDigits: 0 }).format(n);
 
 function buildLanes(x: Extraction, a: Audit): Lane[] {
   const base = { status: "draft" as const, reply: "", review: null, busy: false };
@@ -37,6 +41,7 @@ function buildLanes(x: Extraction, a: Audit): Lane[] {
       why: "Your current quote",
       subject: a.counterOffer.subject,
       body: a.counterOffer.body,
+      open: true,
       ...base,
     },
     ...a.competitors.map((c, i) => ({
@@ -49,22 +54,78 @@ function buildLanes(x: Extraction, a: Audit): Lane[] {
       why: c.why,
       subject: a.rfq.subject,
       body: a.rfq.body,
+      open: false,
       ...base,
     })),
   ];
 }
 
 const VERDICT: Record<string, { label: string; cls: string }> = {
-  fair: { label: "Fair", cls: "bg-emerald-500/15 text-emerald-300" },
-  high: { label: "High", cls: "bg-amber-500/15 text-amber-300" },
-  padding: { label: "Padding", cls: "bg-rose-500/15 text-rose-300" },
-  unclear: { label: "No reference", cls: "bg-zinc-500/15 text-zinc-400" },
+  fair: { label: "Fair", cls: "bg-emerald-400/10 text-emerald-300" },
+  high: { label: "High", cls: "bg-amber-400/10 text-amber-300" },
+  padding: { label: "Padding", cls: "bg-rose-400/10 text-rose-300" },
+  unclear: { label: "No reference", cls: "bg-white/5 text-zinc-400" },
 };
+
+const STATUS = { draft: "Draft", sent: "Waiting for reply", replied: "Replied" };
+
+function wrap(ctx: CanvasRenderingContext2D, text: string, max: number) {
+  const out: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    const next = line ? `${line} ${word}` : word;
+    if (ctx.measureText(next).width > max && line) {
+      out.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+// The picture people post: one number, one line, one score.
+async function cardImage(title: string, amount: string, headline: string, m: Money): Promise<Blob> {
+  const c = document.createElement("canvas");
+  c.width = 1080;
+  c.height = 1350;
+  const g = c.getContext("2d")!;
+  const font = getComputedStyle(document.body).fontFamily;
+  g.fillStyle = "#09090b";
+  g.fillRect(0, 0, c.width, c.height);
+  const glow = g.createRadialGradient(900, 150, 0, 900, 150, 800);
+  glow.addColorStop(0, "rgba(190,242,100,0.22)");
+  glow.addColorStop(1, "rgba(190,242,100,0)");
+  g.fillStyle = glow;
+  g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = "#a1a1aa";
+  g.font = `40px ${font}`;
+  g.fillText(title, 90, 170);
+  g.font = `600 34px ${font}`;
+  g.fillText(m.overpayLow > 0 ? "I WAS ABOUT TO OVERPAY" : "NO OVERCHARGE FOUND", 90, 330);
+  g.fillStyle = "#bef264";
+  g.font = `600 150px ${font}`;
+  while (g.measureText(amount).width > 900) g.font = `600 ${parseInt(g.font.split(" ")[1]) - 8}px ${font}`;
+  g.fillText(amount, 84, 490);
+  g.fillStyle = "#fafafa";
+  g.font = `56px ${font}`;
+  wrap(g, headline, 900)
+    .slice(0, 5)
+    .forEach((l, i) => g.fillText(l, 90, 640 + i * 76));
+  g.fillStyle = "#a1a1aa";
+  g.font = `40px ${font}`;
+  g.fillText("Rip-off score", 90, 1130);
+  g.fillStyle = "#fafafa";
+  g.font = `600 96px ${font}`;
+  g.fillText(`${m.score}/100`, 90, 1235);
+  g.textAlign = "right";
+  g.font = `600 56px ${font}`;
+  g.fillText("haggle", 990, 1235);
+  return new Promise((ok) => c.toBlob((b) => ok(b!), "image/png"));
+}
 
 export default function Home() {
   const [files, setFiles] = useState<File[]>([]);
   const [text, setText] = useState("");
-  const [goal, setGoal] = useState("");
   const [place, setPlace] = useState("");
   const [phase, setPhase] = useState<"idle" | "working" | "done">("idle");
   const [feed, setFeed] = useState<Feed[]>([]);
@@ -72,11 +133,13 @@ export default function Home() {
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [audit, setAudit] = useState<Audit | null>(null);
   const [lanes, setLanes] = useState<Lane[]>([]);
+  const [isExample, setIsExample] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [shared, setShared] = useState(false);
+  const [note, setNote] = useState("");
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("example")) return showExample();
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Saved | null;
       if (saved) {
@@ -89,23 +152,34 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (extraction && audit) localStorage.setItem(KEY, JSON.stringify({ extraction, audit, lanes }));
-  }, [extraction, audit, lanes]);
+    if (extraction && audit && !isExample) localStorage.setItem(KEY, JSON.stringify({ extraction, audit, lanes }));
+  }, [extraction, audit, lanes, isExample]);
 
   const fmt = (n: number) => {
     try {
-      return new Intl.NumberFormat(undefined, {
+      return new Intl.NumberFormat("en", {
         style: "currency",
         currency: extraction?.currency ?? "EUR",
         maximumFractionDigits: 0,
       }).format(n);
     } catch {
-      return `${Math.round(n).toLocaleString()} ${extraction?.currency ?? ""}`;
+      return `${Math.round(n).toLocaleString("en")} ${extraction?.currency ?? ""}`;
     }
   };
 
+  function showExample() {
+    setIsExample(true);
+    setExtraction(exampleExtraction);
+    setAudit(exampleAudit);
+    setLanes(buildLanes(exampleExtraction, exampleAudit));
+    setError("");
+    setPhase("done");
+    window.scrollTo(0, 0);
+  }
+
   async function run() {
     setPhase("working");
+    setIsExample(false);
     setFeed([]);
     setError("");
     setExtraction(null);
@@ -113,7 +187,6 @@ export default function Home() {
     const form = new FormData();
     files.forEach((f) => form.append("files", f));
     form.append("text", text);
-    form.append("goal", goal);
     form.append("place", place);
     let x: Extraction | null = null;
     try {
@@ -147,6 +220,7 @@ export default function Home() {
             setAudit(e.data);
             setLanes(buildLanes(x, e.data));
             setPhase("done");
+            window.scrollTo(0, 0);
           }
           if (e.t === "error") {
             setError(e.message);
@@ -168,6 +242,7 @@ export default function Home() {
     setAudit(null);
     setLanes([]);
     setFeed([]);
+    setIsExample(false);
     setPhase("idle");
   }
 
@@ -175,7 +250,7 @@ export default function Home() {
 
   async function approve(l: Lane) {
     await navigator.clipboard.writeText(`${l.subject}\n\n${l.body}`).catch(() => {});
-    if (l.email)
+    if (l.email && !isExample)
       window.location.href = `mailto:${l.email}?subject=${encodeURIComponent(l.subject)}&body=${encodeURIComponent(l.body)}`;
     patch(l.id, { status: "sent" });
   }
@@ -185,6 +260,7 @@ export default function Home() {
 
   async function review(l: Lane) {
     patch(l.id, { busy: true });
+    setError("");
     const others = offers.filter((o) => o.id !== l.id).map((o) => o.review!.offerTotal!);
     try {
       const res = await fetch("/api/reply", {
@@ -212,334 +288,391 @@ export default function Home() {
   const m = extraction && audit ? money(extraction, audit) : null;
 
   async function share() {
-    if (!m || !extraction) return;
-    const msg = `My ${extraction.title.toLowerCase()} scored ${m.score}/100 on the rip-off meter: about ${fmt(m.overpayLow)} over a fair price. Check yours:`;
-    const url = window.location.origin;
-    if (navigator.share) await navigator.share({ text: msg, url }).catch(() => {});
-    else {
-      await navigator.clipboard.writeText(`${msg} ${url}`);
-      setShared(true);
-      setTimeout(() => setShared(false), 2000);
+    if (!m || !extraction || !audit) return;
+    const blob = await cardImage(extraction.title, fmt(m.overpayLow), audit.headline, m);
+    const file = new File([blob], "haggle.png", { type: "image/png" });
+    const textLine = `My ${extraction.title.toLowerCase()} scored ${m.score}/100 on the rip-off meter. Check yours: ${window.location.origin}`;
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], text: textLine }).catch(() => {});
+      return;
     }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "haggle.png";
+    a.click();
+    await navigator.clipboard.writeText(textLine).catch(() => {});
+    setNote("Image saved, caption copied");
+    setTimeout(() => setNote(""), 2500);
   }
 
   const addFiles = (list: FileList | null) => list && setFiles((f) => [...f, ...Array.from(list)]);
   const ready = files.length > 0 || text.trim().length > 0;
+  const field =
+    "w-full rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm outline-none transition placeholder:text-zinc-600 focus:border-white/30";
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-5 py-10 sm:py-16">
-      <header className="mb-10 flex items-center justify-between">
-        <span className="text-lg font-semibold tracking-tight">haggle</span>
-        {phase === "done" && (
-          <button onClick={reset} className="text-sm text-zinc-400 hover:text-white">
-            New document
+    <div className="relative overflow-hidden">
+      <div className="pointer-events-none absolute -top-64 left-1/2 h-[560px] w-[900px] -translate-x-1/2 rounded-full bg-lime-300/10 blur-3xl" />
+      <main className="relative mx-auto w-full max-w-3xl px-5 pb-24 pt-8 sm:pt-10">
+        <header className="mb-12 flex items-center justify-between sm:mb-16">
+          <button onClick={reset} className="text-lg font-semibold tracking-tight">
+            haggle
           </button>
-        )}
-      </header>
+          {phase === "done" ? (
+            <button onClick={reset} className="rounded-full border border-white/15 px-4 py-1.5 text-sm hover:border-white/40">
+              New document
+            </button>
+          ) : (
+            <span className="text-sm text-zinc-500">Free audit</span>
+          )}
+        </header>
 
-      {phase === "idle" && (
-        <section>
-          <h1 className="text-5xl font-semibold tracking-tight sm:text-6xl">I want to negotiate.</h1>
-          <p className="mt-4 max-w-xl text-lg text-zinc-400">
-            Drop a quote, bill or contract. See what&apos;s overpriced in about a minute, then get better offers from
-            competitors. Nothing is sent without your OK.
-          </p>
+        {phase === "idle" && (
+          <>
+            <section>
+              <h1 className="text-[3.4rem] font-semibold leading-[0.95] tracking-tighter sm:text-8xl">
+                I want to
+                <br />
+                <span className="text-lime-300">negotiate.</span>
+              </h1>
+              <p className="mt-6 max-w-xl text-lg leading-relaxed text-zinc-400">
+                Drop a quote, bill or contract. See what&apos;s overpriced in about a minute, then get better offers from
+                competitors. Nothing is sent without your OK.
+              </p>
 
-          <div
-            onClick={() => picker.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              addFiles(e.dataTransfer.files);
-            }}
-            className={`mt-8 cursor-pointer rounded-2xl border-2 border-dashed p-10 text-center transition ${
-              dragging ? "border-lime-300 bg-lime-300/5" : "border-zinc-700 hover:border-zinc-500"
-            }`}
-          >
-            <input
-              ref={picker}
-              type="file"
-              multiple
-              accept="application/pdf,image/*,.txt"
-              className="hidden"
-              onChange={(e) => addFiles(e.target.files)}
-            />
-            {files.length === 0 ? (
-              <>
-                <p className="text-lg">Drop your document here</p>
-                <p className="mt-1 text-sm text-zinc-500">PDF or photo. Or click to choose.</p>
-              </>
-            ) : (
-              <ul className="space-y-1 text-left text-sm">
-                {files.map((f, i) => (
-                  <li key={i} className="flex justify-between">
-                    <span>{f.name}</span>
-                    <button
-                      className="text-zinc-500 hover:text-white"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFiles((fs) => fs.filter((_, j) => j !== i));
-                      }}
-                    >
-                      Remove
-                    </button>
+              <div
+                onClick={() => picker.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  addFiles(e.dataTransfer.files);
+                }}
+                className={`mt-10 cursor-pointer rounded-3xl border border-dashed p-10 text-center transition sm:p-14 ${
+                  dragging ? "border-lime-300 bg-lime-300/10" : "border-white/20 bg-white/[0.02] hover:border-white/40"
+                }`}
+              >
+                <input
+                  ref={picker}
+                  type="file"
+                  multiple
+                  accept="application/pdf,image/*,.txt"
+                  className="hidden"
+                  onChange={(e) => addFiles(e.target.files)}
+                />
+                {files.length === 0 ? (
+                  <>
+                    <p className="text-xl font-medium">Drop your document here</p>
+                    <p className="mt-2 text-sm text-zinc-500">PDF or a photo from your phone. Or click to choose.</p>
+                  </>
+                ) : (
+                  <ul className="space-y-2 text-left text-sm">
+                    {files.map((f, i) => (
+                      <li key={i} className="flex justify-between rounded-lg bg-white/5 px-3 py-2">
+                        <span className="truncate">{f.name}</span>
+                        <button
+                          className="ml-4 text-zinc-500 hover:text-white"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFiles((fs) => fs.filter((_, j) => j !== i));
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_14rem]">
+                <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Or paste the text of the quote" className={field} />
+                <input value={place} onChange={(e) => setPlace(e.target.value)} placeholder="Your city" className={field} />
+              </div>
+
+              <button
+                disabled={!ready}
+                onClick={run}
+                className="mt-4 w-full rounded-2xl bg-lime-300 px-6 py-4 text-lg font-semibold text-black transition hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                Audit my deal
+              </button>
+              {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
+            </section>
+
+            <section className="mt-20">
+              <ol className="grid gap-8 sm:grid-cols-3">
+                {[
+                  ["1", "You drop it", "A quote, a bill, a contract. A phone photo is fine."],
+                  ["2", "We check every line", "Against real prices, with sources. Padding gets named."],
+                  ["3", "Vendors compete", "We draft the messages. You approve each one and pick the winner."],
+                ].map(([n, t, d]) => (
+                  <li key={n}>
+                    <span className="text-sm text-lime-300">{n}</span>
+                    <p className="mt-1 font-medium">{t}</p>
+                    <p className="mt-1 text-sm leading-relaxed text-zinc-500">{d}</p>
                   </li>
                 ))}
-              </ul>
-            )}
-          </div>
+              </ol>
+            </section>
 
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Or paste the text of the quote or email"
-            rows={2}
-            className="mt-3 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm outline-none focus:border-zinc-600"
-          />
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <input
-              value={place}
-              onChange={(e) => setPlace(e.target.value)}
-              placeholder="Your city (to find competitors)"
-              className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm outline-none focus:border-zinc-600"
-            />
-            <input
-              value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-              placeholder="Anything we should know? (optional)"
-              className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm outline-none focus:border-zinc-600"
-            />
-          </div>
-
-          <button
-            disabled={!ready}
-            onClick={run}
-            className="mt-5 w-full rounded-xl bg-lime-300 px-6 py-4 text-lg font-semibold text-black transition hover:bg-lime-200 disabled:opacity-30"
-          >
-            Audit my deal
-          </button>
-          {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
-        </section>
-      )}
-
-      {phase === "working" && (
-        <section>
-          <h1 className="text-3xl font-semibold tracking-tight">
-            {extraction ? extraction.title : "Working on it"}
-          </h1>
-          {extraction && <p className="mt-2 text-zinc-400">{extraction.summary}</p>}
-          <ol className="mt-8 space-y-3">
-            {feed.map((f, i) =>
-              f.kind === "step" ? (
-                <li key={i} className="flex items-center gap-3 font-medium">
-                  <span
-                    className={`h-2 w-2 rounded-full bg-lime-300 ${
-                      i === feed.findLastIndex((x) => x.kind === "step") ? "animate-pulse" : "opacity-40"
-                    }`}
-                  />
-                  {f.text}
-                </li>
-              ) : f.kind === "search" ? (
-                <li key={i} className="ml-5 text-sm text-zinc-400">
-                  Searching: {f.text}
-                </li>
-              ) : (
-                <li key={i} className="ml-5 line-clamp-4 whitespace-pre-wrap text-sm text-zinc-500">
-                  {f.text}
-                </li>
-              ),
-            )}
-          </ol>
-        </section>
-      )}
-
-      {phase === "done" && extraction && audit && m && (
-        <div className="space-y-12">
-          <section className="rounded-3xl bg-zinc-900 p-7 sm:p-9">
-            <p className="text-sm text-zinc-400">
-              {extraction.title} · {extraction.vendor.name}
-            </p>
-            <p className="mt-4 text-sm uppercase tracking-widest text-zinc-500">
-              {m.overpayLow > 0 ? "You are overpaying about" : "We found no overcharge"}
-            </p>
-            <p className="mt-1 text-6xl font-semibold tracking-tight text-lime-300 sm:text-7xl">
-              {fmt(m.overpayLow)}
-            </p>
-            <p className="mt-4 text-xl">{audit.headline}</p>
-            <div className="mt-6 flex flex-wrap items-end justify-between gap-4">
-              <dl className="flex gap-8 text-sm">
-                <div>
-                  <dt className="text-zinc-500">Quoted</dt>
-                  <dd className="text-lg">{fmt(m.total)}</dd>
-                </div>
-                <div>
-                  <dt className="text-zinc-500">Fair price</dt>
-                  <dd className="text-lg">{fmt(m.fairTotal)}</dd>
-                </div>
-                <div>
-                  <dt className="text-zinc-500">Rip-off score</dt>
-                  <dd className="text-lg">{m.score}/100</dd>
-                </div>
-              </dl>
-              <button
-                onClick={share}
-                className="rounded-full border border-zinc-700 px-5 py-2 text-sm hover:border-zinc-400"
-              >
-                {shared ? "Copied" : "Share"}
+            <section className="mt-16 rounded-3xl border border-white/10 bg-white/[0.02] p-6 sm:p-8">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-zinc-500">Example · brake service quote</p>
+                <span className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-zinc-400">Made-up numbers</span>
+              </div>
+              <div className="mt-5 grid grid-cols-3 gap-4">
+                {[
+                  ["Quoted", exFmt(EX.total), "text-zinc-300"],
+                  ["Fair price", exFmt(EX.fairTotal), "text-white"],
+                  ["Overpaying", exFmt(EX.overpayLow), "text-lime-300"],
+                ].map(([k, v, c]) => (
+                  <div key={k}>
+                    <p className="text-xs uppercase tracking-widest text-zinc-500">{k}</p>
+                    <p className={`mt-1 text-lg font-semibold tabular-nums sm:text-2xl ${c}`}>{v}</p>
+                  </div>
+                ))}
+              </div>
+              <button onClick={showExample} className="mt-6 text-sm text-lime-300 underline-offset-4 hover:underline">
+                See the full example
               </button>
-            </div>
-            {Math.abs(m.arithmeticGap) >= 1 && (
-              <p className="mt-5 text-sm text-amber-300">
-                The lines add up to {fmt(m.linesSum)}, but the total says {fmt(m.total)}: a gap of{" "}
-                {fmt(Math.abs(m.arithmeticGap))}. Ask what it is.
-              </p>
-            )}
-          </section>
+            </section>
+          </>
+        )}
 
+        {phase === "working" && (
           <section>
-            <h2 className="text-xl font-semibold">Line by line</h2>
-            <ul className="mt-4 divide-y divide-zinc-800">
-              {extraction.lines.map((l, i) => {
-                const v = audit.lines.find((a) => a.index === i);
-                const tag = VERDICT[v?.verdict ?? "unclear"];
-                return (
-                  <li key={i} className="py-4">
-                    <div className="flex items-start justify-between gap-4">
-                      <p>{l.description}</p>
-                      <p className="shrink-0 tabular-nums">{fmt(l.total)}</p>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
-                      <span className={`rounded-full px-2 py-0.5 text-xs ${tag.cls}`}>{tag.label}</span>
-                      {v?.fairLow != null && v.fairHigh != null && (
-                        <span>
-                          Fair: {fmt(v.fairLow)} to {fmt(v.fairHigh)}
-                        </span>
-                      )}
-                      {v?.reason && <span>{v.reason}</span>}
-                      {v?.source && (
-                        <a href={v.source} target="_blank" rel="noreferrer" className="underline">
-                          source
-                        </a>
-                      )}
-                    </div>
+            <p className="text-sm text-lime-300">Working</p>
+            <h1 className="mt-2 text-4xl font-semibold tracking-tight">{extraction ? extraction.title : "Reading your document"}</h1>
+            {extraction && <p className="mt-3 text-zinc-400">{extraction.summary}</p>}
+            <ol className="mt-10 space-y-4">
+              {feed.map((f, i) => {
+                const current = i === feed.findLastIndex((x) => x.kind === "step");
+                return f.kind === "step" ? (
+                  <li key={i} className="flex items-center gap-3 text-lg font-medium">
+                    <span className={`h-2.5 w-2.5 rounded-full ${current ? "animate-pulse bg-lime-300" : "bg-lime-300/30"}`} />
+                    <span className={current ? "" : "text-zinc-500"}>{f.text}</span>
+                  </li>
+                ) : f.kind === "search" ? (
+                  <li key={i} className="ml-6">
+                    <span className="inline-block rounded-full bg-white/5 px-3 py-1 text-sm text-zinc-300">{f.text}</span>
+                  </li>
+                ) : (
+                  <li key={i} className="ml-6 line-clamp-3 whitespace-pre-wrap text-sm leading-relaxed text-zinc-500">
+                    {f.text}
                   </li>
                 );
               })}
-            </ul>
-            {audit.termFlags.length > 0 && (
-              <ul className="mt-6 space-y-3">
-                {audit.termFlags.map((t, i) => (
-                  <li key={i} className="rounded-xl border border-zinc-800 p-4 text-sm">
-                    <p className="font-medium">{t.label}</p>
-                    <p className="mt-1 text-zinc-400">{t.risk}</p>
-                    <p className="mt-1 text-zinc-300">Ask: {t.ask}</p>
+            </ol>
+          </section>
+        )}
+
+        {phase === "done" && extraction && audit && m && (
+          <div className="space-y-16">
+            <section className="relative overflow-hidden rounded-[2rem] border border-white/10 bg-zinc-900/70 p-7 sm:p-10">
+              <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-lime-300/15 blur-3xl" />
+              <div className="relative">
+                <div className="flex items-center justify-between gap-4">
+                  <p className="truncate text-sm text-zinc-400">
+                    {extraction.title} · {extraction.vendor.name}
+                  </p>
+                  {isExample && <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-0.5 text-xs">Example</span>}
+                </div>
+                <p className="mt-8 text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
+                  {m.overpayLow > 0 ? "You are overpaying about" : "We found no overcharge"}
+                </p>
+                <p className="mt-2 text-6xl font-semibold tracking-tighter text-lime-300 sm:text-8xl">{fmt(m.overpayLow)}</p>
+                <p className="mt-6 max-w-xl text-2xl leading-snug">{audit.headline}</p>
+
+                <div className="mt-8 flex items-center gap-6">
+                  <svg viewBox="0 0 36 36" className="h-20 w-20 shrink-0 -rotate-90">
+                    <circle cx="18" cy="18" r="15.9" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3" />
+                    <circle
+                      cx="18"
+                      cy="18"
+                      r="15.9"
+                      fill="none"
+                      stroke="#bef264"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={`${m.score} 100`}
+                    />
+                  </svg>
+                  <dl className="grid flex-1 grid-cols-3 gap-4 text-sm">
+                    <div>
+                      <dt className="text-zinc-500">Rip-off score</dt>
+                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">{m.score}/100</dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Quoted</dt>
+                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">{fmt(m.total)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Fair price</dt>
+                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">{fmt(m.fairTotal)}</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="mt-8 flex flex-wrap items-center gap-3">
+                  <a href="#deal" className="rounded-full bg-lime-300 px-6 py-3 font-semibold text-black hover:bg-lime-200">
+                    Get a better deal
+                  </a>
+                  <button onClick={share} className="rounded-full border border-white/15 px-6 py-3 hover:border-white/40">
+                    Share my score
+                  </button>
+                  {note && <span className="text-sm text-zinc-400">{note}</span>}
+                </div>
+                {Math.abs(m.arithmeticGap) >= 1 && (
+                  <p className="mt-6 text-sm text-amber-300">
+                    The lines add up to {fmt(m.linesSum)}, but the total says {fmt(m.total)}: a gap of {fmt(Math.abs(m.arithmeticGap))}. Ask
+                    what it is.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section>
+              <h2 className="text-2xl font-semibold tracking-tight">Line by line</h2>
+              <ul className="mt-5 divide-y divide-white/10">
+                {extraction.lines.map((l, i) => {
+                  const v = audit.lines.find((a) => a.index === i);
+                  const tag = VERDICT[v?.verdict ?? "unclear"];
+                  const over = v && v.verdict !== "fair" && v.fairHigh != null ? Math.max(0, l.total - v.fairHigh) : 0;
+                  return (
+                    <li key={i} className="py-4">
+                      <div className="flex items-start justify-between gap-4">
+                        <p className="font-medium">{l.description}</p>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <p>{fmt(l.total)}</p>
+                          {over > 0 && <p className="text-sm text-rose-300">+{fmt(over)}</p>}
+                        </div>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-400">
+                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tag.cls}`}>{tag.label}</span>
+                        {v?.reason && <span>{v.reason}</span>}
+                        {v?.source && (
+                          <a href={v.source} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                            source
+                          </a>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {audit.termFlags.map((t, i) => (
+                <div key={i} className="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/[0.04] p-5 text-sm">
+                  <p className="font-medium text-amber-200">{t.label}</p>
+                  <p className="mt-1 text-zinc-400">{t.risk}</p>
+                  <p className="mt-1">{t.ask}</p>
+                </div>
+              ))}
+            </section>
+
+            <section id="deal" className="scroll-mt-8">
+              <h2 className="text-2xl font-semibold tracking-tight">Get a better deal</h2>
+              <p className="mt-2 text-zinc-400">
+                Read each message, change what you like, then approve. It opens in your own email, so vendors answer you directly.
+              </p>
+
+              <div className="mt-6 grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-white/10 bg-white/10">
+                {[
+                  ["Quoted", fmt(m.total), ""],
+                  ["Best offer", best ? fmt(best.review!.offerTotal!) : "None yet", best ? "text-lime-300" : "text-zinc-500"],
+                  ["You save", best ? fmt(Math.max(0, m.total - best.review!.offerTotal!)) : "–", best ? "text-lime-300" : "text-zinc-500"],
+                ].map(([k, v, c]) => (
+                  <div key={k} className="bg-zinc-950 p-4 sm:p-5">
+                    <p className="text-xs uppercase tracking-widest text-zinc-500">{k}</p>
+                    <p className={`mt-1 text-lg font-semibold tabular-nums sm:text-2xl ${c}`}>{v}</p>
+                  </div>
+                ))}
+              </div>
+
+              <ul className="mt-5 space-y-3">
+                {lanes.map((l) => (
+                  <li key={l.id} className="rounded-2xl border border-white/10 bg-white/[0.02]">
+                    <button onClick={() => patch(l.id, { open: !l.open })} className="flex w-full items-center justify-between gap-4 p-5 text-left">
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">
+                          {l.name}
+                          {best?.id === l.id && <span className="ml-2 rounded-full bg-lime-300 px-2 py-0.5 text-xs font-semibold text-black">Best</span>}
+                        </p>
+                        <p className="truncate text-sm text-zinc-500">{l.why}</p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        {l.review?.offerTotal != null && <p className="font-semibold tabular-nums">{fmt(l.review.offerTotal)}</p>}
+                        <p className={`text-xs ${l.status === "sent" ? "text-amber-300" : l.status === "replied" ? "text-lime-300" : "text-zinc-500"}`}>
+                          {STATUS[l.status]}
+                        </p>
+                      </div>
+                    </button>
+
+                    {l.open && (
+                      <div className="border-t border-white/10 p-5">
+                        {(l.url || l.phone) && (
+                          <p className="mb-4 text-sm text-zinc-500">
+                            {l.url && (
+                              <a href={l.url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                                Website
+                              </a>
+                            )}
+                            {l.url && l.phone && " · "}
+                            {l.phone}
+                          </p>
+                        )}
+                        {l.review && (
+                          <div className="mb-4 rounded-xl bg-white/5 p-4 text-sm">
+                            <p>{l.review.summary}</p>
+                            <p className="mt-2 text-zinc-400">
+                              <span className="font-medium capitalize text-white">{l.review.recommendation}.</span> {l.review.reasoning}
+                            </p>
+                          </div>
+                        )}
+                        <textarea value={l.body} onChange={(e) => patch(l.id, { body: e.target.value })} rows={8} className={field} />
+                        <button onClick={() => approve(l)} className="mt-3 rounded-full bg-lime-300 px-5 py-2.5 text-sm font-semibold text-black hover:bg-lime-200">
+                          {l.email && !isExample ? "Approve and open email" : "Approve and copy"}
+                        </button>
+
+                        {l.status !== "draft" && (
+                          <div className="mt-5">
+                            <textarea
+                              value={l.reply}
+                              onChange={(e) => patch(l.id, { reply: e.target.value })}
+                              placeholder="Paste their reply here"
+                              rows={3}
+                              className={field}
+                            />
+                            <button
+                              disabled={!l.reply.trim() || l.busy}
+                              onClick={() => review(l)}
+                              className="mt-3 rounded-full border border-white/15 px-5 py-2.5 text-sm hover:border-white/40 disabled:opacity-30"
+                            >
+                              {l.busy ? "Reading" : "Read reply and draft the next move"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
-            )}
-          </section>
+              {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
+            </section>
 
-          <section>
-            <div className="flex items-end justify-between">
-              <h2 className="text-xl font-semibold">Get a better deal</h2>
-              {best && (
-                <p className="text-sm text-zinc-400">
-                  Best offer: <span className="text-lime-300">{fmt(best.review!.offerTotal!)}</span> from {best.name}
-                  {m.total - best.review!.offerTotal! > 0 && ` (${fmt(m.total - best.review!.offerTotal!)} saved)`}
-                </p>
-              )}
-            </div>
-            <p className="mt-1 text-sm text-zinc-500">
-              Read each message, change what you like, then approve. It opens in your own email and is copied to your
-              clipboard.
+            <p className="text-xs leading-relaxed text-zinc-600">
+              {isExample
+                ? "This is an example with made-up numbers and fictional vendors. "
+                : "Fair prices come from web search and the model's judgement, with sources where found. "}
+              Totals are calculated in code. You send every message yourself.
             </p>
-            <ul className="mt-5 space-y-5">
-              {lanes.map((l) => (
-                <li key={l.id} className="rounded-2xl border border-zinc-800 p-5">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <p className="font-medium">{l.name}</p>
-                      <p className="text-sm text-zinc-500">
-                        {l.why}
-                        {l.url && (
-                          <>
-                            {" · "}
-                            <a href={l.url} target="_blank" rel="noreferrer" className="underline">
-                              website
-                            </a>
-                          </>
-                        )}
-                        {l.phone && ` · ${l.phone}`}
-                      </p>
-                    </div>
-                    <span className="shrink-0 text-xs uppercase tracking-widest text-zinc-500">
-                      {l.status === "draft" ? "Draft" : l.status === "sent" ? "Sent" : "Replied"}
-                    </span>
-                  </div>
-
-                  {l.review && (
-                    <div className="mt-4 rounded-xl bg-zinc-900 p-4 text-sm">
-                      <p>
-                        {l.review.offerTotal != null && (
-                          <span className="mr-2 text-lg text-lime-300">{fmt(l.review.offerTotal)}</span>
-                        )}
-                        {l.review.summary}
-                      </p>
-                      <p className="mt-2 text-zinc-400">
-                        <span className="font-medium capitalize text-zinc-200">{l.review.recommendation}.</span>{" "}
-                        {l.review.reasoning}
-                      </p>
-                    </div>
-                  )}
-
-                  <textarea
-                    value={l.body}
-                    onChange={(e) => patch(l.id, { body: e.target.value })}
-                    rows={7}
-                    className="mt-4 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm outline-none focus:border-zinc-600"
-                  />
-                  <button
-                    onClick={() => approve(l)}
-                    className="mt-3 rounded-xl bg-lime-300 px-5 py-2.5 text-sm font-semibold text-black hover:bg-lime-200"
-                  >
-                    {l.email ? "Approve and open email" : "Approve and copy"}
-                  </button>
-
-                  {l.status !== "draft" && (
-                    <div className="mt-4">
-                      <textarea
-                        value={l.reply}
-                        onChange={(e) => patch(l.id, { reply: e.target.value })}
-                        placeholder="Paste their reply here"
-                        rows={3}
-                        className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm outline-none focus:border-zinc-600"
-                      />
-                      <button
-                        disabled={!l.reply.trim() || l.busy}
-                        onClick={() => review(l)}
-                        className="mt-3 rounded-xl border border-zinc-700 px-5 py-2.5 text-sm hover:border-zinc-400 disabled:opacity-30"
-                      >
-                        {l.busy ? "Reading" : "Read reply and draft the next move"}
-                      </button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
-          </section>
-
-          <p className="text-xs text-zinc-600">
-            Fair prices come from web search and the model&apos;s judgement, with sources where found. Totals are
-            calculated in code. You send every message yourself.
-          </p>
-        </div>
-      )}
-    </main>
+          </div>
+        )}
+      </main>
+    </div>
   );
 }
