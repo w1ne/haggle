@@ -1053,6 +1053,18 @@ export default function Home() {
                             ? "Approve and open email"
                             : "Approve and copy"}
                         </button>
+                        <button
+                          onClick={() => {
+                            window.open(
+                              `https://wa.me/${(l.phone ?? "").replace(/\D/g, "")}?text=${encodeURIComponent(l.body)}`,
+                              "_blank",
+                            );
+                            patch(l.id, { status: "sent" });
+                          }}
+                          className="ml-2 mt-3 rounded-full border border-white/15 px-5 py-2.5 text-sm hover:border-white/40"
+                        >
+                          Send on WhatsApp
+                        </button>
 
                         {l.status !== "draft" && (
                           <div className="mt-5">
