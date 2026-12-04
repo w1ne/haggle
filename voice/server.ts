@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { signed, whatsapp } from "./whatsapp.ts";
+import { metaMessages, metaSend, metaSigned, signed, whatsapp } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -263,6 +263,19 @@ const server = createServer(async (req, res) => {
       });
       call.sid = made.sid;
       return json(res, 200, { id });
+    }
+    if (url.pathname === "/meta") {
+      // WhatsApp from Meta directly. GET is Meta checking the address is ours; POST is a message.
+      if (req.method === "GET") {
+        const ok = url.searchParams.get("hub.verify_token") === env("META_VERIFY_TOKEN") && env("META_VERIFY_TOKEN");
+        return res.writeHead(ok ? 200 : 403).end(ok ? url.searchParams.get("hub.challenge") : "");
+      }
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      if (!metaSigned(raw, String(req.headers["x-hub-signature-256"] ?? ""))) return json(res, 403, {});
+      res.writeHead(200).end();
+      for (const p of metaMessages(JSON.parse(raw || "{}"))) whatsapp(p, metaSend).catch((e) => console.error("whatsapp", e));
+      return;
     }
     if (req.method === "POST" && url.pathname === "/call-me") {
       // The customer typed their number on the site: ring them and interview them.

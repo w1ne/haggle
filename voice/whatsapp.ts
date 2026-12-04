@@ -30,7 +30,50 @@ const fmt = (n: number, currency: string) => {
   }
 };
 
+// WhatsApp straight from Meta (Cloud API), without Twilio.
+const GRAPH = `https://graph.facebook.com${env("META_GRAPH_VERSION") && "/" + env("META_GRAPH_VERSION")}`;
+const metaAuth = () => ({ Authorization: `Bearer ${env("META_TOKEN")}` });
+
+export const metaSend: Send = async (to, body) => {
+  for (let i = 0; i < body.length; i += 4000) {
+    const res = await fetch(`${GRAPH}/${env("META_PHONE_ID")}/messages`, {
+      method: "POST",
+      headers: { ...metaAuth(), "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to, type: "text", text: { body: body.slice(i, i + 4000) } }),
+    });
+    if (!res.ok) console.error("meta send:", res.status, (await res.text()).slice(0, 300));
+  }
+};
+
+export function metaSigned(raw: string, signature: string) {
+  if (!env("META_APP_SECRET")) return true;
+  return "sha256=" + createHmac("sha256", env("META_APP_SECRET")).update(raw).digest("hex") === signature;
+}
+
+// Turns Meta's webhook body into the same fields Twilio sends, one set per message.
+export function metaMessages(body: any): Record<string, string>[] {
+  const out: Record<string, string>[] = [];
+  for (const e of body?.entry ?? [])
+    for (const ch of e.changes ?? [])
+      for (const m of ch.value?.messages ?? []) {
+        const file = m.image ?? m.document ?? m.audio;
+        out.push({
+          From: m.from,
+          Body: m.text?.body ?? file?.caption ?? "",
+          NumMedia: file ? "1" : "0",
+          ...(file ? { MediaUrl0: `meta:${file.id}`, MediaContentType0: file.mime_type ?? "application/octet-stream" } : {}),
+        });
+      }
+  return out;
+}
+
 async function media(url: string) {
+  if (url.startsWith("meta:")) {
+    const info = (await (await fetch(`${GRAPH}/${url.slice(5)}`, { headers: metaAuth() })).json()) as { url?: string };
+    const res = info.url && (await fetch(info.url, { headers: metaAuth() }));
+    if (!res || !res.ok) throw new Error("Could not download the file from WhatsApp.");
+    return Buffer.from(await res.arrayBuffer());
+  }
   const auth = "Basic " + Buffer.from(`${env("TWILIO_ACCOUNT_SID")}:${env("TWILIO_AUTH_TOKEN")}`).toString("base64");
   const res = await fetch(url, { headers: { Authorization: auth } });
   if (!res.ok) throw new Error("Could not download the file from WhatsApp.");
