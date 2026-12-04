@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Talk from "./talk";
 import {
   money,
   termValue,
@@ -355,6 +356,18 @@ export default function Home() {
 
   const m = extraction && audit ? money(extraction, audit) : null;
   const isContract = extraction?.docType === "contract";
+  // What the voice agent is told about the checked document. Amounts come from code.
+  const talkContext =
+    extraction && audit
+      ? [
+          `${extraction.title} from ${extraction.vendor.name}. ${extraction.summary}`,
+          audit.headline,
+          ...audit.termFlags.map((f, i) => {
+            const v = termValue(f);
+            return `${i + 1}. ${f.label}. Risk: ${f.risk} Ask: ${f.ask}${f.fallback ? ` Settle for: ${f.fallback}` : ""}${v ? ` Worth ${Math.round(v)} ${extraction.currency}${f.certain ? "" : " at risk"}.` : ""}`;
+          }),
+        ].join("\n")
+      : "";
   const w = audit
     ? won(audit, lanes.find((l) => l.isCurrent)?.review ?? null)
     : { saved: 0, protected: 0, agreed: 0 };
@@ -1106,6 +1119,7 @@ export default function Home() {
             </p>
           </div>
         )}
+      <Talk context={talkContext} />
       </main>
     </div>
   );
