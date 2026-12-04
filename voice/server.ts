@@ -22,12 +22,22 @@ const LANGUAGE_CODE = env("CALL_LANGUAGE_CODE", "hu-HU");
 
 type Brief = { to: string; customer: string; job: string; email?: string; bestOffer?: string; provider: "gemini" | "openai"
   asks?: string[]; // contract changes to ask for; when set, the call is about terms, not a price
+  inbound?: boolean; // the customer rang us: listen to what they need instead of calling a business
 };
 type Line = { who: "agent" | "them"; text: string };
 type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown };
 const calls = new Map<string, Call>();
 
 function instructions(b: Brief) {
+  if (b.inbound)
+    return [
+      `You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
+      `Speak the language the caller speaks, in short warm sentences, one question at a time. In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
+      `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
+      `Then ask them to send a photo or PDF of the document on WhatsApp to this same number, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.`,
+      `Never give legal advice and never promise a result. Do not invent facts about their document: you have not seen it yet.`,
+      `Keep the call under three minutes. When you have the answers, repeat them back in two sentences, say goodbye, then call report_outcome with reached_person true and the summary.`,
+    ].join("\n");
   return [
     `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
     `Speak only ${LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
@@ -150,7 +160,8 @@ type Hooks = {
 };
 
 async function gemini(b: Brief, h: Hooks): Promise<Model> {
-  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
+  // The library's default API version answers 404 for live sessions with this kind of key.
+  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
   const up = upsampler();
   const down = downsampler();
   let session: Session | undefined;
@@ -159,7 +170,7 @@ async function gemini(b: Brief, h: Hooks): Promise<Model> {
     config: {
       responseModalities: [Modality.AUDIO],
       systemInstruction: instructions(b),
-      speechConfig: { languageCode: LANGUAGE_CODE },
+      ...(b.inbound ? {} : { speechConfig: { languageCode: LANGUAGE_CODE } }),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       tools: [{ functionDeclarations: [{ name: OUTCOME.name, description: OUTCOME.description, parametersJsonSchema: OUTCOME.parameters }] }],
@@ -252,6 +263,24 @@ const server = createServer(async (req, res) => {
       call.sid = made.sid;
       return json(res, 200, { id });
     }
+    if (req.method === "POST" && url.pathname === "/voice") {
+      // Someone rang our number. Twilio asks what to do; we connect the call to the model.
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const params = Object.fromEntries(new URLSearchParams(raw));
+      if (!signed(`${PUBLIC_URL}/voice`, params, String(req.headers["x-twilio-signature"] ?? ""))) return json(res, 403, {});
+      const id = randomUUID();
+      calls.set(id, {
+        brief: { to: params.From, customer: "", job: "", provider: env("PROVIDER", "gemini") as Brief["provider"], inbound: true },
+        sid: params.CallSid,
+        status: "ringing",
+        transcript: [],
+      });
+      const wss = PUBLIC_URL.replace(/^http/, "ws");
+      return res
+        .writeHead(200, { "Content-Type": "text/xml" })
+        .end(`<Response><Connect><Stream url="${wss}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`);
+    }
     if (req.method === "POST" && url.pathname === "/whatsapp") {
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -299,6 +328,12 @@ new WebSocketServer({ server, path: "/media" }).on("connection", (phone) => {
         },
         done(outcome) {
           c.outcome = outcome;
+          if (c.brief.inbound)
+            twilio("Messages.json", {
+              From: env("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"),
+              To: `whatsapp:${c.brief.to}`,
+              Body: `Haggle here. From our call: ${(outcome as { summary?: string }).summary ?? ""}\n\nSend me a photo or PDF of the document and I'll start.`,
+            }).catch((e) => console.error("follow-up:", e.message));
           setTimeout(() => hangUp(c), 1500); // let the goodbye finish playing
         },
       };
