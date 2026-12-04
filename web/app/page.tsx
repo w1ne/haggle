@@ -527,10 +527,16 @@ export default function Home() {
                   </button>
                   {note && <span className="text-sm text-zinc-400">{note}</span>}
                 </div>
-                {Math.abs(m.arithmeticGap) >= 1 && (
+                {Math.abs(m.arithmeticGap) >= 1 ? (
                   <p className="mt-6 text-sm text-amber-300">
-                    The lines add up to {fmt(m.linesSum)}, but the total says {fmt(m.total)}: a gap of {fmt(Math.abs(m.arithmeticGap))}. Ask
-                    what it is.
+                    Sum check failed: the {extraction.lines.length} lines add up to {fmt(m.linesSum)}, but the total says {fmt(m.total)}, a gap
+                    of {fmt(Math.abs(m.arithmeticGap))}. Ask what it is.
+                  </p>
+                ) : (
+                  <p className="mt-6 text-sm text-zinc-500">
+                    <span className="text-emerald-400">✓</span> Sum check: the {extraction.lines.length} lines add up to{" "}
+                    {fmt(m.linesSum)}
+                    {extraction.statedTotal == null ? " (no total was printed)." : ", matching the printed total."}
                   </p>
                 )}
               </div>
@@ -664,11 +670,11 @@ export default function Home() {
               {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
             </section>
 
-            <p className="text-xs leading-relaxed text-zinc-600">
+            <p className="text-xs leading-relaxed text-zinc-500">
               {isExample
-                ? "This is an example with made-up numbers and fictional vendors. "
-                : "Fair prices come from web search and the model's judgement, with sources where found. "}
-              Totals are calculated in code. You send every message yourself.
+                ? "Example: the quote, prices and vendors here are made up. "
+                : "Real: your document was read, prices were searched on the web (sources shown where found) and judged by the model. "}
+              Every total is added up in code, not by the model. Nothing is sent for you: you approve and send each message yourself.
             </p>
           </div>
         )}
