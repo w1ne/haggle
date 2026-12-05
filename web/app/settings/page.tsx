@@ -7,6 +7,7 @@ type Account = {
   voices: string[];
   settings: { voice?: string; language?: string };
   memory: string[];
+  deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number }[];
   chat: { who: "you" | "pariti"; text: string }[];
   document: string | null;
   integrations: { name: string; state: "connected" | "waiting"; detail: string }[];
@@ -95,6 +96,32 @@ export default function Settings() {
               <span className={i.state === "connected" ? "text-sm text-lime-300" : "text-sm text-amber-300"}>
                 {i.state === "connected" ? "Connected" : "Waiting"}
               </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className={card}>
+        <h2 className={h2}>Your deals</h2>
+        {a.deals.length === 0 && <p className="mt-3 text-sm text-zinc-500">None yet. Tell Pariti what you pay for, or send a contract.</p>}
+        <ul className="mt-3 divide-y divide-white/5">
+          {a.deals.map((d) => (
+            <li key={d.id} className="py-3">
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="text-white">
+                  {d.what}
+                  {d.other ? <span className="text-zinc-400"> · {d.other}</span> : null}
+                </span>
+                <span className="shrink-0 text-sm text-lime-300">{d.status}</span>
+              </div>
+              <div className="text-sm text-zinc-500">
+                {[d.cost, d.renews && `renews ${d.renews}`].filter(Boolean).join(" · ")}
+              </div>
+              {d.at && (
+                <div className="mt-1 text-sm text-zinc-400">
+                  Next: {d.next} ({new Date(d.at).toLocaleString()})
+                </div>
+              )}
             </li>
           ))}
         </ul>

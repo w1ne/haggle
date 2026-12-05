@@ -25,7 +25,12 @@ type Chat = {
   busy?: boolean;
   memory?: string[]; // lasting facts about this person, kept across chats and calls
   settings?: Settings;
+  deals?: Deal[]; // the contracts, bills and quotes this person has, and where each stands
+  later?: { at: number; why: string }[]; // follow-ups not tied to one deal
+  lastHeard?: number; // when they last wrote (WhatsApp allows free messages for 24 hours after)
 };
+// One contract, bill or quote the agent keeps track of, and when to come back to it.
+export type Deal = { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number };
 export type Settings = { voice?: string; language?: "auto" | "Hungarian" | "English" };
 export const VOICES = ["auto", "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Sulafat", "Achird"];
 // Chats survive a restart: kept in a small local file (documents waiting to be checked are not).
@@ -87,6 +92,7 @@ export function account(from: string) {
   return {
     settings: c?.settings ?? {},
     memory: c?.memory ?? [],
+    deals: c?.deals ?? [],
     chat: (c?.history ?? [])
       .map((t) => ({ who: t.role === "user" ? "you" : "pariti", text: t.parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join("\n").trim() }))
       .filter((t) => t.text),
@@ -111,7 +117,110 @@ export function changeAccount(from: string, a: { settings?: Settings; forget?: n
   save();
 }
 
-export const memoryOf = (from: string) => (chats.get(key(from))?.memory ?? []).join("\n");
+export const memoryOf = (from: string) => {
+  const c = chats.get(key(from));
+  const later = (c?.later ?? []).map((l) => `Follow-up ${new Date(l.at).toISOString().slice(0, 16)} UTC: ${l.why}`);
+  return [...(c?.memory ?? []), ...dealLines(c), ...later].join("\n");
+};
+function dealLines(c?: Chat) {
+  return (c?.deals ?? []).map(
+    (d) =>
+      `Deal #${d.id}: ${d.what}${d.other ? ` with ${d.other}` : ""}${d.cost ? `, ${d.cost}` : ""}${d.renews ? `, renews ${d.renews}` : ""}. Status: ${d.status}.${d.at ? ` Follow-up ${new Date(d.at).toISOString().slice(0, 16)} UTC: ${d.next}` : ""}`,
+  );
+}
+
+// --- Deals and follow-ups: the agent keeps a list of what each person pays and comes back on its own. ---
+const DEAL = {
+  name: "track_deal",
+  description:
+    "Add or update one contract, bill, subscription or quote this person has: rent, phone, internet, electricity, insurance, a lease, a supplier quote. Give id to update an existing deal. Status in a few words: found, checking, asked them, waiting for their answer, agreed, no deal.",
+  schema: {
+    type: "object",
+    properties: {
+      id: { type: "number", description: "The deal's number, to update it. Leave out for a new one." },
+      what: { type: "string", description: "What it is, e.g. 'mobile plan', 'flat lease'." },
+      other_side: { type: "string" },
+      cost: { type: "string", description: "What they pay, as they said it, e.g. '9 990 Ft a month'." },
+      renews_on: { type: "string", description: "When it renews or ends, if known." },
+      status: { type: "string" },
+    },
+    required: ["status"],
+  },
+};
+const FOLLOW = {
+  name: "follow_up",
+  description:
+    "Plan to come back to this person yourself later, without being asked: check whether the other side answered, remind them before a renewal date, ask how a call went. You will be woken at that time with the reason.",
+  schema: {
+    type: "object",
+    properties: {
+      deal_id: { type: "number", description: "The deal it is about, if it is about one." },
+      in_hours: { type: "number", description: "How many hours from now. 0.05 is three minutes." },
+      why: { type: "string", description: "What to do then, in one sentence." },
+    },
+    required: ["in_hours", "why"],
+  },
+};
+function trackDeal(k: string, a: any) {
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  c.deals ??= [];
+  let d = c.deals.find((x) => x.id === Number(a.id));
+  if (!d) {
+    d = { id: (c.deals.at(-1)?.id ?? 0) + 1, what: String(a.what ?? "contract"), status: "found" };
+    c.deals.push(d);
+  }
+  if (a.what) d.what = String(a.what);
+  if (a.other_side) d.other = String(a.other_side);
+  if (a.cost) d.cost = String(a.cost);
+  if (a.renews_on) d.renews = String(a.renews_on);
+  if (a.status) d.status = String(a.status);
+  save();
+  return `Saved as deal #${d.id}.`;
+}
+function followUp(k: string, a: any) {
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  c.deals ??= [];
+  const d = c.deals.find((x) => x.id === Number(a.deal_id));
+  const hours = Math.min(Math.max(Number(a.in_hours) || 24, 0.02), 24 * 400);
+  const at = Date.now() + hours * 3600_000;
+  const why = String(a.why ?? "check in");
+  if (d) Object.assign(d, { at, next: why });
+  else c.later = [...(c.later ?? []), { at, why }];
+  save();
+  return `I will come back to this on ${new Date(at).toISOString().slice(0, 16)} UTC.`;
+}
+
+// Every minute: wake the agent for each follow-up that is due, as if the person had written.
+export function startFollowUps(send: Send, phone?: Phone) {
+  setInterval(() => {
+    for (const [k, c] of chats) {
+      const due = (c.later ?? []).filter((l) => l.at <= Date.now());
+      if (due.length && !c.busy) {
+        c.later = c.later!.filter((l) => l.at > Date.now());
+        save();
+        run(k, c, `[Your own follow-up is due: ${due.map((l) => l.why).join(" ")} Nobody wrote; you are reaching out first. Write to them now, briefly, or use your tools.]`, send, phone).catch((e) =>
+          console.error("follow-up", e),
+        );
+        continue;
+      }
+      for (const d of c.deals ?? []) {
+        if (!d.at || d.at > Date.now() || c.busy) continue;
+        const why = d.next;
+        d.at = undefined;
+        d.next = undefined;
+        save();
+        const quiet = !c.lastHeard || Date.now() - c.lastHeard > 23 * 3600_000;
+        if (quiet) console.warn(`follow-up for …${k.slice(-4)}: no message from them in 24 hours, WhatsApp may refuse a free message`);
+        run(k, c, `[Your own follow-up is due for deal #${d.id} (${d.what}): ${why}. Nobody wrote; you are reaching out first. Write to them now, briefly, or use your tools.]`, send, phone).catch((e) =>
+          console.error("follow-up", e),
+        );
+      }
+    }
+  }, 60_000).unref();
+}
+
 function remember(k: string, fact: string) {
   const c: Chat = chats.get(k) ?? { history: [] };
   chats.set(k, c);
@@ -123,6 +232,8 @@ const REMEMBER = "Keep one lasting fact about this person for future chats and c
 
 export const VOICE_TOOLS = [
   { name: "remember", description: REMEMBER, parameters: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
+  { name: DEAL.name, description: DEAL.description, parameters: DEAL.schema },
+  { name: FOLLOW.name, description: FOLLOW.description, parameters: FOLLOW.schema },
   {
     name: "send_to_chat",
     description: "Send the customer a WhatsApp message in their chat with you, for anything better read than heard: a short list, a summary, next steps.",
@@ -139,6 +250,8 @@ export async function voiceAct(from: string, name: string, args: any, send: Send
   const k = key(from);
   const c = chats.get(k);
   if (name === "remember") return remember(k, String(args?.fact ?? ""));
+  if (name === DEAL.name) return trackDeal(k, args ?? {});
+  if (name === FOLLOW.name) return followUp(k, args ?? {});
   if (name === "send_to_chat") {
     await send(k, String(args?.text ?? ""));
     return "Sent.";
@@ -347,6 +460,8 @@ export type Phone = {
 };
 
 const TOOLS = [
+  { name: DEAL.name, description: DEAL.description, input_schema: DEAL.schema },
+  { name: FOLLOW.name, description: FOLLOW.description, input_schema: FOLLOW.schema },
   { name: "remember", description: REMEMBER, input_schema: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
   {
     name: "check_document",
@@ -388,6 +503,11 @@ const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and negotiate
 
 Many people write to you; each chat is one person and you keep a memory of each. Use remember whenever you learn a lasting fact about them, without saying so.
 
+You work like a personal agent who keeps coming back, not a one-off checker:
+- Someone new (you remember nothing about them): greet them in one line, say what you do, and ask what they pay for regularly or are about to sign: rent, phone, internet, electricity, insurance, a quote. Offer a three-minute call to go through it.
+- Every contract, bill or quote you hear about goes on their list with track_deal, and you keep its status current.
+- After each step, plan the next one with follow_up: check back a day after a message went to the other side, remind them a month before a renewal, ask how a call went. Then do it when you are woken.
+
 You act through your tools. Decide yourself which to use; do not ask permission for reading or checking. Ask first only before phoning anyone.
 - A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
 - They want to push back in writing: message_for_other_side.
@@ -408,7 +528,8 @@ async function think(history: Turn[], memory = ""): Promise<Turn> {
     model: env("GEMINI_TEXT_MODEL", "gemini-flash-latest"),
     contents: turns,
     config: {
-      systemInstruction: SYSTEM + (memory ? `\n\nWhat you remember about this person from before:\n${memory}` : ""),
+      systemInstruction:
+        SYSTEM + `\n\nNow: ${new Date().toISOString().slice(0, 16)} UTC.` + (memory ? `\n\nWhat you remember about this person, and their deals:\n${memory}` : "\n\nThis person is new: you remember nothing about them yet."),
       tools: [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
     },
   });
@@ -442,9 +563,25 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       return await send(from, "Cleared. Send me the next document.");
     }
 
-    c.history.push({ role: "user", parts: [{ text: text || "(empty message)" }] });
+    c.lastHeard = Date.now();
+    c.busy = false;
+    await run(from, c, text || "(empty message)", send, phone);
+  } catch (e) {
+    return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
+  } finally {
+    c.busy = false;
+    save();
+  }
+}
+
+// The agent's loop for one person: what they wrote (or a follow-up that fell due), then its tool steps.
+async function run(from: string, c: Chat, text: string, send: Send, phone?: Phone) {
+  if (c.busy) return;
+  c.busy = true;
+  try {
+    c.history.push({ role: "user", parts: [{ text }] });
     for (let step = 0; step < 6; step++) {
-      const turn = await think(c.history, (c.memory ?? []).join("\n"));
+      const turn = await think(c.history, memoryOf(from));
       c.history.push(turn);
       for (const p of turn.parts) if (p.text?.trim() && !p.thought) await send(from, p.text.trim());
       const calls = turn.parts.filter((p) => p.functionCall);
@@ -461,8 +598,6 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       }
       c.history.push({ role: "user", parts: results });
     }
-  } catch (e) {
-    return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
   } finally {
     c.busy = false;
     save();
@@ -471,6 +606,8 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
 
 async function act(c: Chat, name: string, input: any, from: string, send: Send, phone?: Phone) {
   if (name === "remember") return remember(from, String(input?.fact ?? ""));
+  if (name === DEAL.name) return trackDeal(from, input ?? {});
+  if (name === FOLLOW.name) return followUp(from, input ?? {});
   const number = "+" + from.replace(/\D/g, "");
   if (name === "check_document") {
     if (!c.files?.length && !c.pasted) return "FAILED: no document yet. Ask the customer to send a photo, a PDF or the text.";

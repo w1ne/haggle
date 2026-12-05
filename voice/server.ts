@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { PLAIN } from "./plain.ts";
-import { VOICES, VOICE_TOOLS, account, changeAccount, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICES, VOICE_TOOLS, account, changeAccount, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, startFollowUps, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -391,6 +391,7 @@ const phone: Phone = {
     return "The call is being placed. The customer gets the result when it ends.";
   },
 };
+startFollowUps(metaSend, phone);
 
 const json = (res: ServerResponse, code: number, body: unknown) =>
   res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(body));
