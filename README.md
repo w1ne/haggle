@@ -11,7 +11,9 @@ Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
 ### Vision
 
-Haggle is the agent that holds every contract a foreign resident has in the new country. It makes sure that the resident pays what a well-informed local pays.
+Haggle started as a renegotiator for mobile and home internet contracts. Its one job is to bring the price down. That is still the first product.
+
+The larger aim: Haggle is the agent that holds every contract a foreign resident has in the new country. It makes sure that the resident pays what a well-informed local pays.
 
 The people who overpay most are not uninformed. They cannot make the call: the language is wrong, the rules are unfamiliar, and they do not know what a normal price is.
 
@@ -34,12 +36,7 @@ Where it goes: telecom first. Then energy, insurance and bank fees. Then other l
 
 What Haggle is not: a bill app for everyone, a medical-bill service, a US product, or a generic email assistant.
 
-Weak points:
-
-- Not verified: foreign residents overpay more than locals, and no one serves them in the first country.
-- Not verified: the US market leader in bill negotiation moved to a flat fee in November 2026.
-- Not chosen: the country and the language community. The voice agent now opens in Hungarian for +36 numbers.
-- Durability is the weakest point. Free general assistants and providers that flatten their prices can both reduce what there is to win.
+Open points: the country and the language community are not chosen. The voice agent now opens in Hungarian for +36 numbers. Durability is the weakest point, because free general assistants and providers that flatten their prices can both reduce what there is to win.
 
 ### Competitive research
 
