@@ -635,7 +635,7 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     }
     if (kind === "c") return void (await towardsCall(d, c)), true;
     return kind === "w"
-      ? `[Tapped “${t.writeThem}” on deal #${d.id} (${d.what}${d.other ? `, ${d.other}` : ""}). Say in two lines how you would negotiate it, then write the first message to ${d.other ?? "the other side"}, in the language they use, and show it with approve_draft. Do not send anything else.]`
+      ? `[Tapped “${t.writeThem}” on deal #${d.id} (${d.what}${d.other ? `, ${d.other}` : ""}). In the same reply: two lines on how you would negotiate it, then approve_draft with the first message to ${d.other ?? "the other side"}, in the language they use. Use only facts from the deal and what they told you: do not say they are comparing other providers or have other offers unless they said so.]`
       : `[Tapped “${t.remind}” on deal #${d.id} (${d.what}). Plan a reminder with follow_up before it renews or before the notice period starts, add it to their calendar if Google is connected, and tell them when.]`;
   }
   if (kind !== "a") return false;
@@ -691,7 +691,11 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
       await c.send(c.from, t.callFailed(e instanceof Error ? e.message : "unknown error"));
       return true;
     }
-    await c.agent(`[They approved the call to ${d.other ?? d.what} (deal #${d.id}, ${p.to}). What the phone line said: ${result} Tell them in one or two lines what happens next.]`);
+    const who = d.other ?? d.what;
+    await c.agent(
+      `[The person approved the call to ${who} (deal #${d.id}, ${to}). The phone line reported, about ${who} and not about the person you are chatting with: "${result}" ` +
+        `In "them"/"they" above, read ${who}. Tell the person in one or two lines what happens next, naming ${who}. Nothing is agreed yet and the call may not have happened yet: do not say otherwise.]`,
+    );
     return true;
   }
   // An offer choice
@@ -804,6 +808,9 @@ export async function richAct(name: string, a: any, c: { from: string; lang: Lan
   }
   return undefined;
 }
+
+// Tools that put buttons or a list in front of the person: after them the agent's turn ends.
+export const HANDS_OVER = new Set(["show_deals", "approve_draft", "offer_choice"]);
 
 export const RICH_PROMPT = `Buttons and lists: show_deals shows their deals as a tappable list (also to ask which one to work on). Every message meant for the other side goes through approve_draft, written in the other side's language (Hungarian for Hungarian companies), with a translation when that is not the person's chat language: they approve it with a tap, never by typing yes, and nothing reaches the other side before that. When there are two options, use offer_choice. A note like [Tapped …] means they tapped a button; act on it. Hungarian mobile operators are Yettel, Telekom and One (One is the former Vodafone Hungary: never call it Vodafone).`;
 

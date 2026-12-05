@@ -690,6 +690,13 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
     c.busy = false;
     await run(from, c, text || "(empty message)", send, phone);
   } catch (e) {
+    // The AI service itself failing (busy, over quota) is not something to show as raw JSON.
+    const status = (e as { status?: number })?.status;
+    if (status === 429 || status === 503 || (e instanceof Error && e.message.trimStart().startsWith("{"))) {
+      console.error("model:", e instanceof Error ? e.message.slice(0, 200) : e);
+      const hu = R.langOf(from, c.settings?.language) === "Hungarian";
+      return send(from, hu ? "Most nem tudok gondolkodni: a mesterséges intelligencia szolgáltatás túlterhelt. Próbáld újra pár perc múlva." : "I can't think right now: the AI service is overloaded. Try again in a few minutes.");
+    }
     return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
   } finally {
     c.busy = false;
@@ -709,7 +716,8 @@ async function richFirst(from: string, c: Chat, p: Record<string, string>, send:
     from, lang, state, send,
     deals: c.deals ?? [],
     setDeal: (id, patch) => Object.assign(c.deals?.find((d) => d.id === id) ?? {}, patch),
-    agent: async (note) => (c.busy ? undefined : run(from, c, note, send, phone)),
+    // The agent's word after a tap is extra: if the model fails, the tap's own work stands.
+    agent: async (note) => (c.busy ? undefined : run(from, c, note, send, phone).catch((e) => console.error("agent after tap:", e instanceof Error ? e.message : e))),
     call: phone && ((b, report) => phone.callOtherSide(b, report)), // the existing call_other_side path, unchanged
   };
   if (!reply && !Number(p.NumMedia ?? 0) && (await R.answer(body, ctx))) return save(), true;
@@ -728,6 +736,8 @@ async function richFirst(from: string, c: Chat, p: Record<string, string>, send:
     return true;
   }
   if (state.editing && body && !Number(p.NumMedia ?? 0)) {
+    // Their change after Edit is never dropped: wait for the agent to finish what it is doing.
+    for (const t0 = Date.now(); c.busy && Date.now() - t0 < 90_000; ) await new Promise((r) => setTimeout(r, 300));
     const e = state.editing;
     state.editing = undefined;
     return R.editNote(e, body);
@@ -758,6 +768,12 @@ async function run(from: string, c: Chat, text: string, send: Send, phone?: Phon
         results.push({ functionResponse: { id: f.id, name: f.name, response: { result } } });
       }
       c.history.push({ role: "user", parts: results });
+      // Buttons or a list are now in front of them: the turn is theirs. Stop here, so a tap or a change
+      // they send next is not met with "Still working".
+      if (calls.some(({ functionCall: f }) => R.HANDS_OVER.has(f.name)) && results.every((r) => !String(r.functionResponse.response.result).startsWith("FAILED"))) {
+        c.history.push({ role: "model", parts: [{ text: "(Shown with buttons. Waiting for their tap.)" }] });
+        break;
+      }
     }
   } finally {
     c.busy = false;

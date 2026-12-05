@@ -38,6 +38,7 @@ process.env.CHATS_FILE = DEMO_FILE;
 process.env.PORT = String(PORT);
 process.env.META_PHONE_ID = "FAKE_PHONE_ID";
 process.env.META_TOKEN = "fake-token";
+process.env.WHATSAPP_POLL = ""; // never read or answer real Twilio WhatsApp messages from a test run
 process.env.WEB_URL = process.env.CARDS_URL ?? "http://localhost:3100"; // where cards are drawn
 process.env.VOICE_SECRET ??= "dev-secret";
 const AGENT = process.env.AGENT_URL ?? "http://127.0.0.1:8788";
@@ -50,6 +51,7 @@ seed(DEMO_FILE, HU ? "Hungarian" : "English");
 // ---- Outgoing: every call to graph.facebook.com is printed and answered here.
 const outbox: any[] = [];
 let uploads = 0;
+let thinking = 0; // live model calls in flight
 const realFetch = globalThis.fetch;
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const dim = (s: string) => (tty ? `\x1b[2m${s}\x1b[0m` : s);
@@ -64,6 +66,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
     writeFileSync(path, png);
     console.log(`\n${bold("← Pariti")} ${dim(`[upload media] POST /FAKE_PHONE_ID/media`)}  ${(png.length / 1024).toFixed(0)} KB PNG → MEDIA_${uploads}  ${dim(`saved: ${path}`)}`);
     return Response.json({ id: `MEDIA_${uploads}` });
+  }
+  if (url.startsWith("https://api.twilio.com")) {
+    // A test run never sends SMS, WhatsApp or calls through Twilio.
+    console.log(`\n${bold("✋ blocked")} ${dim(`Twilio ${init?.method ?? "GET"} ${url.replace(/AC[0-9a-f]{32}/, "AC…")}`)}`);
+    return Response.json({ message: "blocked by the test harness" }, { status: 403 });
   }
   if (url.startsWith(`${AGENT}/dial`)) {
     // The voice agent (voice/agent/bot.py) placing the call: not run here.
@@ -82,6 +89,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return Response.json({ messaging_product: "whatsapp", contacts: [{ wa_id: DEMO_NUMBER }], messages: [{ id: `wamid.OUT${outbox.length}` }] });
   }
   if (!LIVE && url.includes("generativelanguage.googleapis.com")) return Response.json(await stubModel(JSON.parse(String(init?.body ?? "{}"))));
+  if (url.includes("generativelanguage.googleapis.com")) {
+    thinking++; // a live model call: the harness waits for it before moving on
+    try {
+      return await realFetch(input, init);
+    } finally {
+      thinking--;
+    }
+  }
   return realFetch(input, init);
 }) as typeof fetch;
 
@@ -166,13 +181,15 @@ async function tapOn(which: string | number) {
   await post({ type: "interactive", context: { from: "15556530920", id: `wamid.OUT${outbox.length}` }, interactive: reply });
 }
 
-// Wait until the bot has been quiet for a moment.
-async function settle(quiet = LIVE ? 6000 : 700) {
-  let n = -1;
+// Wait until the bot has answered (live: up to 2 minutes for the model) and then been quiet for a moment.
+async function settle(quiet = LIVE ? 3000 : 700, from = outbox.length) {
+  const deadline = Date.now() + (LIVE ? 120_000 : 10_000);
+  while (LIVE && outbox.length === from && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+  let n = outbox.length;
   let still = 0;
-  for (let i = 0; i < 400 && still < quiet; i++) {
+  while ((still < quiet || thinking > 0) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 100));
-    still = outbox.length === n ? still + 100 : 0;
+    still = outbox.length === n && thinking === 0 ? still + 100 : 0;
     n = outbox.length;
   }
 }
@@ -248,7 +265,11 @@ await import("../server.ts");
 await new Promise((r) => setTimeout(r, 300));
 console.log(dim(`fake Meta → http://127.0.0.1:${PORT}/meta · person +${DEMO_NUMBER} (DEMO DATA) · model: ${LIVE ? "Gemini (live)" : "scripted stand-in"} · chats: ${DEMO_FILE}`));
 
-const step = async (f: () => Promise<unknown>) => (await f(), await settle());
+const step = async (f: () => Promise<unknown>) => {
+  const from = outbox.length;
+  await f();
+  await settle(undefined, from);
+};
 const flows: Record<string, () => Promise<void>> = {
   async demo() {
     await step(() => say(HU ? "szerződéseim" : "my deals"));
@@ -316,6 +337,7 @@ const flows: Record<string, () => Promise<void>> = {
 
 if (scenario && flows[scenario]) {
   await flows[scenario]();
+  if (LIVE) await settle(20_000, outbox.length - 1); // let the model's last words arrive
   process.exit(0);
 } else {
   if (scenario) console.log(`Unknown scenario "${scenario}". Try: ${Object.keys(flows).join(", ")}`);
