@@ -34,10 +34,10 @@ from pipecat.transports.sip.transport import SIPParams, SIPTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.whatsapp.api import WhatsAppApi, WhatsAppWebhookRequest
 from pipecat.transports.whatsapp.client import WhatsAppClient
-from pipecat.transports.daily.transport import DailyDialinSettings, DailyParams, DailyTransport
+from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.transports.daily.utils import DailyRESTHelper, DailyRoomParams, DailyRoomProperties, DailyRoomSipParams
 
-from phone import dialin_call, dialout_failure, phone_line
+from phone import dialin_call, dialout_failure, gemini_schema, phone_line
 
 SERVER = os.environ.get("SERVER_URL", "http://127.0.0.1:8787")
 SECRET = {"x-voice-secret": os.environ["VOICE_SECRET"]}
@@ -83,7 +83,7 @@ def gemini_for(brief: dict) -> "Gemini":
                 FunctionSchema(
                     name=t["name"],
                     description=t["description"],
-                    properties=t["parameters"].get("properties", {}),
+                    properties=gemini_schema({"properties": t["parameters"].get("properties", {})})["properties"],
                     required=t["parameters"].get("required", []),
                 )
                 for t in brief["tools"]
@@ -303,10 +303,22 @@ async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup
     """Run the conversation in a Daily room; at the end the room is deleted, which hangs up the phone."""
     transport = DailyTransport(
         url, token, "Pariti",
-        DailyParams(api_key=os.environ["DAILY_API_KEY"], api_url=DAILY_API, dialin_settings=kw.pop("dialin", None),
-                    audio_in_enabled=True, audio_out_enabled=True),
+        DailyParams(api_key=os.environ["DAILY_API_KEY"], api_url=DAILY_API, audio_in_enabled=True, audio_out_enabled=True),
     )
     stop = asyncio.Event()
+    dialin = kw.pop("dialin", None)
+    if dialin:
+        # Put the held call through once the room's SIP endpoint is ready. Pipecat 1.17 sends the whole
+        # dialin-ready event (now {"sipEndpoint": ..., "provider": ...}) as the URI, which Daily refuses.
+        @transport.event_handler("on_dialin_ready")
+        async def on_dialin_ready(_t, ready):
+            sip_uri = ready.get("sipEndpoint") if isinstance(ready, dict) else ready
+            body = {"callId": dialin["call_id"], "callDomain": dialin["call_domain"], "sipUri": sip_uri}
+            auth = {"Authorization": f"Bearer {os.environ['DAILY_API_KEY']}"}
+            async with http.post(f"{DAILY_API}/dialin/pinlessCallUpdate", json=body, headers=auth) as r:
+                if r.status != 200:
+                    logger.error(f"Daily pinlessCallUpdate {r.status}: {(await r.text())[:200]}")
+                    stop.set()
 
     async def hang_up():
         stop.set()
@@ -349,8 +361,7 @@ async def daily_answer(call: dict, http: aiohttp.ClientSession):
         daily_room(http, sip=DailyRoomSipParams(display_name=caller or "caller", sip_mode="dial-in", num_endpoints=1)),
     )
     logger.info(f"Daily call from {caller[:5]}…")
-    dialin = DailyDialinSettings(call_id=call["call_id"], call_domain=call["call_domain"])
-    await daily_call(http, url, token, caller, brief, dialin=dialin)
+    await daily_call(http, url, token, caller, brief, dialin=call)
 
 
 async def daily_dial(brief: dict, http: aiohttp.ClientSession, failed):

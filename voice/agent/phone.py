@@ -39,3 +39,30 @@ def dialout_failure(to: str, error) -> str:
             f"for our account ({text or 'refused'})"
         )
     return f"the phone line refused the call ({text or 'no reason given'})"
+
+
+# What Gemini Live accepts in a tool's JSON schema (google.genai.types.Schema). Tools from Composio bring
+# more, such as "examples", and one unknown key makes the whole session fail to start.
+SCHEMA_KEYS = {
+    "type", "format", "description", "nullable", "enum", "items", "properties", "required", "title", "default",
+    "example", "pattern", "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength",
+    "minProperties", "maxProperties", "anyOf", "propertyOrdering",
+}
+
+
+def gemini_schema(schema):
+    """A JSON schema with only the keys Gemini Live accepts, at every level."""
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for k, v in schema.items():
+        if k not in SCHEMA_KEYS:
+            continue
+        if k == "properties" and isinstance(v, dict):
+            v = {name: gemini_schema(p) for name, p in v.items()}
+        elif k == "items":
+            v = gemini_schema(v)
+        elif k == "anyOf" and isinstance(v, list):
+            v = [gemini_schema(x) for x in v]
+        out[k] = v
+    return out

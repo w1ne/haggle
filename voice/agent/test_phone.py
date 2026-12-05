@@ -3,7 +3,7 @@
 import unittest
 
 from daily_setup import dialin_request, dialin_secret
-from phone import dialin_call, dialout_failure, phone_line
+from phone import dialin_call, dialout_failure, gemini_schema, phone_line
 
 
 class PhoneLine(unittest.TestCase):
@@ -52,6 +52,22 @@ class DialoutFailure(unittest.TestCase):
         msg = dialout_failure("12025550123", {"errorMsg": "busy"})
         self.assertNotIn("US and Canada", msg)
         self.assertIn("busy", msg)
+
+
+class GeminiSchema(unittest.TestCase):
+    def test_drops_what_gemini_rejects_at_every_level(self):
+        props = {
+            "cc": {"type": "array", "examples": [["a@b"]], "items": {"type": "string", "examples": ["x"], "format": "email"}},
+            "is_html": {"type": "boolean", "default": False, "examples": [True]},
+            "to": {"anyOf": [{"type": "string", "x-extra": 1}, {"type": "null"}], "description": "who"},
+            "examples": {"type": "string"},  # a property may be called "examples"
+        }
+        self.assertEqual(gemini_schema({"properties": props})["properties"], {
+            "cc": {"type": "array", "items": {"type": "string", "format": "email"}},
+            "is_html": {"type": "boolean", "default": False},
+            "to": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "who"},
+            "examples": {"type": "string"},
+        })
 
 
 class Setup(unittest.TestCase):
