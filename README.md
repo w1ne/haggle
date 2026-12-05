@@ -125,6 +125,7 @@ There are four ways in, and one agent behind them.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
 - `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
 - Settings page (`web/app/settings`): write “settings” to Pariti on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Pariti remembers and the conversation, forgets single facts or deletes everything.
+- Website account (`web/app/app`, Clerk): sign in on pariti.co, and `/app` shows a "Link WhatsApp" button: a wa.me link that writes “link CODE” to Pariti. The code (6 characters, 15 minutes, one use) comes from the agent server (`POST /link/code`) for the Clerk user id. When the message arrives, the server keeps the link in Mastra's LibSQL store (a thread `clerk-<id>` whose metadata holds the phone number) and answers “Linked to your Pariti account”. The page asks every 3 seconds until then, and afterwards shows the settings page's content, read through `/account?clerk=<id>`. The website checks the sign-in with Clerk and calls the server with `VOICE_SECRET`; the browser never sees it. Google sign-in from there returns to `/app`.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
 
 ### Rules the agent keeps
@@ -136,10 +137,11 @@ There are four ways in, and one agent behind them.
 
 ## Develop
 
-- In GitHub Codespaces: Code → Codespaces → Create codespace. The Gemini key comes from the repository's Codespaces secret, setup runs by itself, then `./dev`.
+- In GitHub Codespaces: Code → Codespaces → Create codespace. The keys come from the repository's Codespaces secrets (listed in `.devcontainer/devcontainer.json`); `./dev setup` runs by itself and writes every one that is set into `voice/.env` and `web/.env.local`, then `./dev`. `WEB_URL` and `PUBLIC_URL` stay on localhost. The live WhatsApp number's and phone line's keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`) are copied only with `DEV_WHATSAPP=1`, so a local server does not answer the live number.
 - On a laptop (Node 24): `./dev setup` (asks for a Gemini key once; get one free at https://aistudio.google.com/apikey), then:
   - `./dev`: the site on http://localhost:3000 and the agent server on http://localhost:8787
   - `./dev chat`: talk to the agent in the terminal, as if on WhatsApp
+- Website sign-in (Clerk) is optional. Put `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` (Clerk dashboard → API keys) in `web/.env.local`. Without them the site has no "Sign in" and no `/app`, and works as before. The publishable key is built into the page, so the deploy passes it to the build; `CLERK_SECRET_KEY` is a Worker secret. Both come from GitHub secrets of the same names.
 
 ## Run
 
