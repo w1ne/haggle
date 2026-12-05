@@ -137,6 +137,8 @@ There are four ways in, and one agent behind them.
 
 ## Develop
 
+Full guide, including the shared dev copy and where every key lives: [docs/development.md](docs/development.md).
+
 - In GitHub Codespaces: Code → Codespaces → Create codespace. The keys come from the repository's Codespaces secrets (listed in `.devcontainer/devcontainer.json`); `./dev setup` runs by itself and writes every one that is set into `voice/.env` and `web/.env.local`, then `./dev`. `WEB_URL` and `PUBLIC_URL` stay on localhost. The live WhatsApp number's and phone line's keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`) are copied only with `DEV_WHATSAPP=1`, so a local server does not answer the live number.
 - On a laptop (Node 24): `./dev setup` (asks for a Gemini key once; get one free at https://aistudio.google.com/apikey), then:
   - `./dev`: the site on http://localhost:3000 and the agent server on http://localhost:8787

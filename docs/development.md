@@ -1,0 +1,85 @@
+# Development and testing
+
+Three places to run Pariti, from safest to most real:
+
+| | Where | Data | WhatsApp and phone |
+|---|---|---|---|
+| Local | your laptop or a Codespace | `voice/.data` on that machine | off: use `./dev chat` |
+| Dev | branch `dev`, on the server | its own database | off: it never messages or calls a real person |
+| Production | branch `main`, pariti.co | real users | on |
+
+## Local
+
+In GitHub Codespaces: Code → Codespaces → Create codespace. Every key comes from the repository's Codespaces secrets and setup runs by itself. Then:
+
+```
+./dev          # site on http://localhost:3000, agent server on http://localhost:8787
+./dev chat     # talk to the agent in the terminal, as if on WhatsApp
+```
+
+On a laptop (Node 24, and `uv` for the voice agent): `./dev setup` once. It asks for a Gemini key if none is set (free at https://aistudio.google.com/apikey) and writes `voice/.env` and `web/.env.local`. Those files are not committed.
+
+A local copy never gets the WhatsApp and phone-line keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`), so it cannot answer the real number. `DEV_WHATSAPP=1 ./dev setup` copies them on purpose; do it only when production is not using the same number for the test.
+
+## Dev (shared test copy)
+
+Push to the `dev` branch:
+
+```
+git checkout dev
+git merge main          # start from what is live
+# change, commit
+git push
+```
+
+- GitHub Actions builds the `:dev` images (`.github/workflows/agent.yml`). The server picks them up within two minutes. Nobody needs server access.
+- Agent server: https://pariti-dev.162-19-181-210.sslip.io
+- It has its own database and no WhatsApp, phone or Twilio keys. Gemini, Composio (Gmail, Drive, Calendar) and Clerk work.
+- When it works, merge `dev` into `main` (merge, never rebase).
+
+Check what dev runs: Actions → "Agent images" → the latest run on `dev`.
+
+## Production
+
+A push to `main` deploys:
+
+- the website to Cloudflare (pariti.co), `.github/workflows/deploy.yml`;
+- the agent images, which the server pulls within two minutes, `voice/update.sh`.
+
+Test on dev first. A broken `main` is what users see.
+
+## Keys
+
+Every key lives in the repository's secrets: Settings → Secrets and variables.
+
+- **Actions** secrets are used by the deploys.
+- **Codespaces** secrets are given to every Codespace.
+
+GitHub never shows a secret's value, not even to the team. To change one: `gh secret set NAME -R w1ne/pariti` (add `--app codespaces` for the Codespaces copy). The server's keys are in `~/pariti/voice/.env` (production) and `~/pariti-dev/voice/.env` (dev).
+
+| Key | For |
+|---|---|
+| `GEMINI_API_KEY` | chat, document checks and calls |
+| `VOICE_SECRET` | the website talking to the agent server |
+| `COMPOSIO_API_KEY` | Gmail, Drive and Calendar |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | website login |
+| `META_TOKEN`, `META_PHONE_ID`, `META_VERIFY_TOKEN` | WhatsApp (production only) |
+| `SIP_USER`, `SIP_PASSWORD`, `SIP_DOMAIN` | the Zadarma phone line (production only) |
+| `TWILIO_*` | Twilio calls, blocked until its identity check passes |
+| `CLOUDFLARE_API_TOKEN` | website deploys |
+
+Every use of these keys is billed to the owner's accounts. Keep them out of code, chats and screenshots.
+
+## On the server
+
+Production and dev run side by side on 162.19.181.210:
+
+| | Production | Dev |
+|---|---|---|
+| Folder | `~/pariti` (main) | `~/pariti-dev` (dev) |
+| Compose project | `voice` | `pariti-dev` |
+| Ports (server, voice agent) | 8787, 8788 | 8797, 8798 |
+| Images | `:latest` | `:dev` |
+| Update timer | `pariti-update.timer` | `pariti-dev-update.timer` |
+
+The dev folder's `.env` sets `COMPOSE_PROJECT_NAME=pariti-dev` and `TAG=dev`. Without them, dev commands would act on production's containers.
