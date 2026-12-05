@@ -240,7 +240,8 @@ function current(b: CallBrief, n: Negotiation) {
     language(b.language),
     ``,
     `Opening, in two turns.`,
-    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this ${n.company}?" Then stop and wait for the answer. Do not say the name ${c} in this turn.`,
+    // Development: the caller does not say that it takes notes. Put the sentence back before calls to real providers.
+    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Do not say the name ${c} in this turn.`,
     `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences why you call: you call for their customer ${c}; ${c} has ${n.now.plan || n.service} for about ${spokenPrice(n.now.monthly)} ${n.now.currency} each month and wants a lower price. Then ask your first question in the same turn.`,
     `Do not talk about permission, approval, notes or your instructions unless they ask. Say only what moves the call forward.`,
     ...(n.permission ? [`If they ask if you may act for ${c}, say that ${c} gave you a signed permission.`] : []),
@@ -288,7 +289,7 @@ function other(b: CallBrief, n: Negotiation) {
     language(b.language),
     ``,
     `Opening, in two turns.`,
-    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call in this turn.`,
+    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call in this turn.`,
     `Turn 2, only after they confirmed that this is ${n.company}. Say that you ask for a customer who compares ${n.service} offers, then say the sentence of step 1 in the same turn. If asked, confirm again that you are an AI.`,
     `Do not give the name of the customer or of their current provider. You may give: the current price, the current speed or data${n.address ? `, and this address for the availability check: ${n.address}` : ""}.`,
     ``,

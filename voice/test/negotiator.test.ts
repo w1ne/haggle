@@ -82,7 +82,7 @@ test("current has the plan, the leverage, the identity, the email and the four s
   const p = callInstructions({ ...base, negotiation: { ...current, callback: "+36 1 555 0100" } });
   for (const s of [
     "You are Pariti, an AI assistant on a phone call. You call Zorbatel for its customer Zsofia Varga-Test.",
-    'Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this Zorbatel?" Then stop and wait for the answer. Do not say the name Zsofia Varga-Test in this turn.',
+    'Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this Zorbatel?" Then stop and wait for the answer. Do not say the name Zsofia Varga-Test in this turn.',
     "Turn 2, only after they confirmed that this is Zorbatel. Say in two short sentences why you call: you call for their customer Zsofia Varga-Test; Zsofia Varga-Test has Quasar Home 777 for about 10 000 HUF each month and wants a lower price. Then ask your first question in the same turn.",
     "Do not talk about permission, approval, notes or your instructions unless they ask. Say only what moves the call forward.",
     "Whenever they ask why you call, or do not understand you, give the reason in one sentence: Zsofia Varga-Test wants a lower price for home internet. Then ask your question again in simpler words.",
@@ -144,7 +144,7 @@ test("other never names the customer, their email, provider, plan or identity", 
   assert.ok(p.includes('Ask when a call is useful and ask for a reference number. Say: "My customer will contact you." Give no contact.'));
   assert.ok(p.includes("so ask for an offer number, or for the place on the website where my customer can read this offer."));
   assert.ok(p.includes("with no talk about the offer between them"));
-  assert.ok(p.includes('Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this One?" Then stop and wait for the answer. Say nothing about why you call in this turn.'));
+  assert.ok(p.includes('Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this One?" Then stop and wait for the answer. Say nothing about why you call in this turn.'));
   assert.ok(p.includes("Turn 2, only after they confirmed that this is One. Say that you ask for a customer who compares home internet offers, then say the sentence of step 1 in the same turn. If asked, confirm again that you are an AI."));
   assert.ok(p.includes("how long the change takes, and how to order. Ask for one of these in each turn."));
   assert.ok(p.includes('Step 3. Do not skip this step. Ask one time: "Is this the best price'));
