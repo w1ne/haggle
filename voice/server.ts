@@ -10,9 +10,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { googleOn } from "./google.ts";
 import { PLAIN } from "./plain.ts";
-import { VOICES, VOICE_TOOLS, account, changeAccount, disconnectGoogle, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, startFollowUps, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICES, account, changeAccount, disconnectGoogle, googleOn, meta, memoryOf, rememberCall, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
+import { googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaMessages, metaSend, metaSigned, signed, whatsapp } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -37,18 +37,18 @@ const rang: { to: string; at: number }[] = []; // calls we placed on request in 
 
 // You speak first, so pick the opening language from the caller's country code, then follow the caller.
 // A language the person chose on their settings page wins.
-const lang = (number: string) => {
-  const chosen = settingsOf(number).language;
+const lang = async (number: string) => {
+  const chosen = (await meta(number)).settings?.language;
   return chosen && chosen !== "auto" ? chosen : number.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English";
 };
-const opening = (number: string) =>
-  `You speak Hungarian and English fluently, and other languages well. Open in ${lang(number)}. If the caller answers in another language, switch to it at once and stay in it.`;
+const opening = (b: Brief) =>
+  `You speak Hungarian and English fluently, and other languages well. Open in ${b.language ?? (b.to.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English")}. If the caller answers in another language, switch to it at once and stay in it.`;
 
 function instructions(b: Brief) {
   if (b.inbound && b.context)
     return [
       `You are Pariti, an AI agent that negotiates contracts and quotes for people. A customer you already work with in WhatsApp has just called you.`,
-      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} Open by saying you are Pariti and that you have their document in front of you.`,
+      `${opening(b)} Short warm sentences, one question at a time. ${PLAIN} Open by saying you are Pariti and that you have their document in front of you.`,
       b.memory ? `What you remember about this person:\n${b.memory}` : ``,
       `What you found in their document:\n${b.context}`,
       `Say the main point in one sentence, then ask what they want to go through. Explain any clause in plain words, say what to ask for and what to settle for. If they want, play the other side so they can practise, then tell them how they did.`,
@@ -59,7 +59,7 @@ function instructions(b: Brief) {
   if (b.inbound)
     return [
       `You are Pariti, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
-      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} In your first sentence say you are Pariti, an AI, and ask what they are about to sign or pay for.`,
+      `${opening(b)} Short warm sentences, one question at a time. ${PLAIN} In your first sentence say you are Pariti, an AI, and ask what they are about to sign or pay for.`,
       b.memory ? `You have spoken with this person before. What you remember:\n${b.memory}\nGreet them as someone you know and do not ask again for what you already know.` : ``,
       `You can write into their WhatsApp chat with send_to_chat if something is better read than heard. Use remember to keep any lasting fact about them: their name, what they are signing, what they want.`,
       `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
@@ -206,7 +206,7 @@ async function gemini(b: Brief, h: Hooks): Promise<Model> {
         {
           functionDeclarations: [
             { name: OUTCOME.name, description: OUTCOME.description, parametersJsonSchema: OUTCOME.parameters },
-            ...(b.chat ? VOICE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) : []),
+            ...(b.chat ? (await voiceTools()).map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) : []),
           ],
         },
       ],
@@ -290,9 +290,9 @@ async function phoneCall(brief: Omit<Brief, "provider">, report: (text: string) 
       via: "phone",
       to,
       ref,
-      instructions: instructions({ ...brief, provider: "gemini", language: hungarian ? "Hungarian" : "English" }),
-      language: hungarian ? "hu-HU" : "en-US",
-      tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...(brief.inbound ? VOICE_TOOLS : [])],
+      instructions: instructions({ ...brief, provider: "gemini", language: brief.language ?? (hungarian ? "Hungarian" : "English") }),
+      language: (brief.language ?? (hungarian ? "Hungarian" : "English")) === "Hungarian" ? "hu-HU" : "en-US",
+      tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...(brief.inbound ? await voiceTools() : [])],
     }),
   });
   if (!res.ok) {
@@ -379,7 +379,7 @@ async function viaWhatsapp(o: Outbound): Promise<string | false> {
 
 // What the WhatsApp agent may do on the phone.
 const phone: Phone = {
-  callCustomer: (to) => dial({ to, customer: "", job: "", inbound: true, chat: true, context: voiceContext(to), memory: memoryOf(to) }),
+  callCustomer: async (to) => dial({ to, customer: "", job: "", inbound: true, chat: true, context: await voiceContext(to), memory: await memoryOf(to), language: await lang(to) }),
   async callOtherSide(b, report) {
     // A real phone line rings anyone; WhatsApp only people who agreed to be called.
     if (SIP) {
@@ -392,7 +392,7 @@ const phone: Phone = {
     return "The call is being placed. The customer gets the result when it ends.";
   },
 };
-startFollowUps(metaSend, phone);
+await start(metaSend, phone); // follow-ups wake the agent and reach people on WhatsApp
 
 const json = (res: ServerResponse, code: number, body: unknown) =>
   res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(body));
@@ -481,31 +481,33 @@ const server = createServer(async (req, res) => {
       if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Pariti on WhatsApp for a new one." });
       if (req.method === "POST") {
         if (body.disconnectGoogle || body.erase) await disconnectGoogle(who);
-        changeAccount(who, body);
+        await changeAccount(who, body);
       }
       const t = body.t ?? url.searchParams.get("t") ?? "";
+      const a = await account(who);
       return json(res, 200, {
         number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
         voices: VOICES,
         integrations: [
           { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
-          { name: "Google", state: googleOn() && account(who).google ? "connected" : "waiting", detail: googleOn() ? (account(who).google ? `Mail, Drive and calendar of ${account(who).google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
+          { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
           { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
         ],
         googleConnect: googleConnectUrl(t),
-        ...account(who),
+        ...a,
       });
     }
     if (url.pathname === "/voice/brief" || url.pathname === "/voice/tool") {
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
       if (req.method === "GET") {
         const from = url.searchParams.get("from") ?? "";
-        const b: Brief = { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from), memory: memoryOf(from) };
+        const language = await lang(from);
+        const b: Brief = { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: await voiceContext(from), memory: await memoryOf(from), language };
         return json(res, 200, {
           instructions: instructions(b),
-          language: lang(from) === "Hungarian" ? "hu-HU" : "en-US",
-          voice: settingsOf(from).voice || "auto",
-          tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...VOICE_TOOLS],
+          language: language === "Hungarian" ? "hu-HU" : "en-US",
+          voice: (await meta(from)).settings?.voice || "auto",
+          tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...(await voiceTools())],
         });
       }
       let raw = "";
@@ -522,8 +524,9 @@ const server = createServer(async (req, res) => {
       if (name !== OUTCOME.name)
         return json(res, 200, { result: await voiceAct(from, name, args, metaSend).catch((e) => `Failed: ${e instanceof Error ? e.message : e}`) });
       if (from && args.summary) {
-        rememberCall(from, args.summary);
-        metaSend(from, `From our call: ${args.summary}${voiceContext(from) ? "" : "\n\nSend me a photo or PDF of the document and I'll start."}`).catch((e) => console.error("follow-up", e));
+        await rememberCall(from, args.summary);
+        const known = await voiceContext(from);
+        metaSend(from, `From our call: ${args.summary}${known ? "" : "\n\nSend me a photo or PDF of the document and I'll start."}`).catch((e) => console.error("follow-up", e));
       }
       return json(res, 200, { result: "ok", hangup: true });
     }
