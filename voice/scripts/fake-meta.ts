@@ -8,6 +8,12 @@
 //   node scripts/fake-meta.ts demo            my deals → pick Yettel → Negotiate → Write to them → Approve
 //   node scripts/fake-meta.ts edit            … → Edit → the change → Approve v2 → Cancel an old button
 //   node scripts/fake-meta.ts call            … → Negotiate → Call them → the number → call card → Approve call
+//   node scripts/fake-meta.ts call-result     … → Approve call → they allow the call → a call result with 2 offers → offers card
+//   node scripts/fake-meta.ts story           the whole story: … → offers card → pick A → approve the yes → Done card
+//
+// Card pictures: run the site with the same secret (cd web && VOICE_SECRET=dev-secret npx next dev -p 3100).
+// The harness asks it for each card and saves every picture it would upload to Meta in voice/.data/harness-cards/.
+// CARDS_URL points elsewhere; without the site the bot carries on with text, as it would in production.
 //   node scripts/fake-meta.ts busy            a tap on Approve while the agent is busy still works
 //   node scripts/fake-meta.ts text            the same flow on a channel without buttons (Twilio): numbered text
 //   add --hu for Hungarian, --raw for full JSON only, --live to use real Gemini (node --env-file=.env scripts/fake-meta.ts --live)
@@ -16,6 +22,8 @@
 
 import { createHmac } from "node:crypto";
 import { createInterface } from "node:readline/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { DEMO_FILE, DEMO_NUMBER, seed } from "./seed-demo.ts";
 
 const args = process.argv.slice(2);
@@ -30,17 +38,40 @@ process.env.CHATS_FILE = DEMO_FILE;
 process.env.PORT = String(PORT);
 process.env.META_PHONE_ID = "FAKE_PHONE_ID";
 process.env.META_TOKEN = "fake-token";
+process.env.WEB_URL = process.env.CARDS_URL ?? "http://localhost:3100"; // where cards are drawn
+process.env.VOICE_SECRET ??= "dev-secret";
+const AGENT = process.env.AGENT_URL ?? "http://127.0.0.1:8788";
+const CARD_DIR = fileURLToPath(new URL("../.data/harness-cards/", import.meta.url));
+mkdirSync(CARD_DIR, { recursive: true });
+let dialRef = "";
 if (!LIVE) process.env.GEMINI_API_KEY = "stub-not-a-key";
 seed(DEMO_FILE, HU ? "Hungarian" : "English");
 
 // ---- Outgoing: every call to graph.facebook.com is printed and answered here.
 const outbox: any[] = [];
+let uploads = 0;
 const realFetch = globalThis.fetch;
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const dim = (s: string) => (tty ? `\x1b[2m${s}\x1b[0m` : s);
 const bold = (s: string) => (tty ? `\x1b[1m${s}\x1b[0m` : s);
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = String(input instanceof Request ? input.url : input);
+  if (url.startsWith("https://graph.facebook.com") && init?.body instanceof FormData) {
+    // A card picture uploaded to Meta: keep it, answer with a media id.
+    const file = init.body.get("file") as Blob;
+    const png = Buffer.from(await file.arrayBuffer());
+    const path = `${CARD_DIR}${String(++uploads).padStart(2, "0")}.png`;
+    writeFileSync(path, png);
+    console.log(`\n${bold("← Pariti")} ${dim(`[upload media] POST /FAKE_PHONE_ID/media`)}  ${(png.length / 1024).toFixed(0)} KB PNG → MEDIA_${uploads}  ${dim(`saved: ${path}`)}`);
+    return Response.json({ id: `MEDIA_${uploads}` });
+  }
+  if (url.startsWith(`${AGENT}/dial`)) {
+    // The voice agent (voice/agent/bot.py) placing the call: not run here.
+    const b = JSON.parse(String(init?.body ?? "{}"));
+    dialRef = b.ref;
+    console.log(`\n${bold("← Pariti")} ${dim(`[voice agent] POST /dial`)}  to ${b.to} in ${b.language}, ref ${b.ref}`);
+    return Response.json({ ok: true });
+  }
   if (url.startsWith("https://graph.facebook.com")) {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     if (!body) console.log(`\n${bold("← Pariti")} ${dim(`[GET] ${url.replace(/^https:\/\/graph\.facebook\.com(\/v[\d.]+)?/, "")}`)}`);
@@ -58,6 +89,7 @@ function show(body: any) {
   const head = body.type === "interactive" ? `interactive/${body.interactive?.type}` : body.type;
   console.log(`\n${bold("← Pariti")} ${dim(`[${head}] POST /FAKE_PHONE_ID/messages`)}`);
   if (!RAW && body.type === "text") console.log(body.text.body.replace(/^/gm, "  "));
+  if (!RAW && body.type === "image") console.log(`  🖼  card picture ${body.image.id}`);
   if (!RAW && body.type === "interactive") {
     const i = body.interactive;
     if (i.header?.text) console.log(`  ┃ ${bold(i.header.text)}`);
@@ -90,6 +122,32 @@ async function post(message: Record<string, unknown>) {
   const res = await realFetch(`http://127.0.0.1:${PORT}/meta`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sig }, body });
   if (!res.ok) console.log(`webhook answered ${res.status}`);
 }
+// The other side taps "allow" on "may Pariti call you?".
+async function theyAllow(number: string) {
+  console.log(`\n${bold("→ Them")} ${dim("[call_permission_reply]")}  +${number} taps “Allow”`);
+  const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "FAKE_WABA", changes: [{ field: "messages", value: { messaging_product: "whatsapp", metadata: { phone_number_id: "FAKE_PHONE_ID" }, messages: [{ from: number, id: `wamid.IN${++seq}`, timestamp: String(Math.floor(Date.now() / 1000)), type: "interactive", interactive: { type: "call_permission_reply", call_permission_reply: { response: "accept" } } }] } }] }] });
+  const secret = process.env.META_APP_SECRET;
+  const sig = secret ? "sha256=" + createHmac("sha256", secret).update(body).digest("hex") : "";
+  await realFetch(`http://127.0.0.1:${PORT}/meta`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sig }, body });
+}
+// What the voice agent sends when the call ends: report_outcome, here with two offers (made up for the demo).
+export const FAKE_OUTCOME = {
+  reached_person: true,
+  summary: "Yettel offered two prices for the same 20 GB plan; they need an answer within a week.",
+  quoted_price: 7490,
+  currency: "HUF",
+  offers: [
+    { price: 7490, currency: "HUF", permanent: true, lock_in_months: null, note: "Same 20 GB, cancel any time" },
+    { price: 6990, currency: "HUF", permanent: true, lock_in_months: 12, note: "Same 20 GB, 12-month loyalty contract" },
+  ],
+};
+async function callEnds(outcome: object = FAKE_OUTCOME) {
+  if (!dialRef) return console.log("No call was placed yet.");
+  console.log(`\n${bold("→ Voice agent")} ${dim("[POST /voice/tool report_outcome]")}  ${JSON.stringify(outcome)}`);
+  const res = await realFetch(`http://127.0.0.1:${PORT}/voice/tool`, { method: "POST", headers: { "content-type": "application/json", "x-voice-secret": process.env.VOICE_SECRET! }, body: JSON.stringify({ ref: dialRef, name: "report_outcome", args: outcome }) });
+  console.log(dim(`  /voice/tool answered ${res.status} ${await res.text()}`));
+}
+
 const lastInteractive = () => [...outbox].reverse().find((b) => b.type === "interactive")?.interactive;
 
 async function say(text: string) {
@@ -145,7 +203,11 @@ async function stubModel(req: any) {
     await new Promise((r) => setTimeout(r, 3000));
   }
   const fr = (last?.parts ?? []).find((p: any) => p.functionResponse)?.functionResponse;
-  if (fr) return reply([{ text: fr.name === "follow_up" ? `${tag} ${hu ? "Holnap rákérdezek, válaszoltak-e." : "I'll check tomorrow whether they answered."}` : "" }]);
+  if (fr) {
+    const monthly = /in 720 hours|2027|2026/.test(JSON.stringify(fr)) && /Check that the next bill/.test(JSON.stringify(contents.at(-2) ?? {}));
+    const msg = monthly ? (hu ? "Egy hónap múlva megnézem, hogy a számlán már az új ár szerepel-e." : "I'll check in a month that your bill shows the new price.") : hu ? "Holnap rákérdezek, válaszoltak-e." : "I'll check tomorrow whether they answered.";
+    return reply([{ text: fr.name === "follow_up" ? `${tag} ${msg}` : "" }]);
+  }
   const deal = /deal #(\d+)/.exec(said)?.[1];
   if (said.startsWith("[Tapped “") && /Write to them|Írj nekik/.test(said)) {
     const other = /deal #\d+ \([^,]+, ([^)]+)\)/.exec(said)?.[1] ?? "";
@@ -163,6 +225,17 @@ async function stubModel(req: any) {
     const en = DRAFTS.Yettel.en!.replace("my loyalty period has ended", known?.en ?? "my loyalty period has ended");
     return reply([call("approve_draft", { deal_id: Number(deal), text, ...(hu ? {} : { translation: en }) })]);
   }
+  if (said.startsWith("[They picked offer")) {
+    const amount = /offer [A-C]: ([\d\s ]+Ft)/.exec(said)?.[1]?.trim() ?? "";
+    return reply([
+      call("approve_draft", {
+        deal_id: Number(deal),
+        text: `Tisztelt Yettel Ügyfélszolgálat!\n\nKöszönöm a telefonos ajánlatot. Elfogadom a havi ${amount} díjat ugyanarra a 20 GB-os csomagra, hűségidő nélkül. Kérem, küldjék el írásban a visszaigazolást.\n\nKöszönöm,\nDemo Dóra`,
+        ...(hu ? {} : { translation: `Dear Yettel Customer Service, thank you for the offer on the phone. I accept the monthly price of ${amount} for the same 20 GB plan, with no commitment. Please confirm it in writing. Thank you, Demo Dóra` }),
+      }),
+    ]);
+  }
+  if (said.startsWith("[They approved accepting")) return reply([call("follow_up", { deal_id: Number(deal), in_hours: 24 * 30, why: "Check that the next bill shows the new price." })]);
   if (said.startsWith("[They approved draft")) return reply([call("follow_up", { deal_id: Number(deal), in_hours: 24, why: "Check whether they answered the approved message." })]);
   if (said.startsWith("[They approved the call")) return reply([{ text: `${tag} ${hu ? "Elküldtem nekik WhatsAppon a kérést, hogy felhívhassuk őket. Amint elfogadják, indul a hívás, és utána szólok." : "I've asked them on WhatsApp for permission to call. As soon as they tap allow, the call starts, and I'll tell you how it went."}` }]);
   if (said.startsWith("[")) return reply([{ text: `${tag} ${said.slice(0, 120)}` }]);
@@ -191,6 +264,16 @@ const flows: Record<string, () => Promise<void>> = {
     await step(() => tapOn(1)); // Call them: no number on the deal yet
     await step(() => say("+36 1 000 0000"));
     await step(() => tapOn(1)); // Approve call
+  },
+  async "call-result"() {
+    await flows.call();
+    await step(() => theyAllow("3610000000"));
+    await step(() => callEnds());
+  },
+  async story() {
+    await flows["call-result"]();
+    await step(() => tapOn(1)); // A
+    await step(() => tapOn(1)); // Approve the yes
   },
   async edit() {
     await step(() => say(HU ? "szerződéseim" : "my deals"));

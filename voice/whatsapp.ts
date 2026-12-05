@@ -40,6 +40,7 @@ export type Deal = { id: number; what: string; other?: string; cost?: string; re
   noticeDays?: number; maxPrice?: number; goal?: "negotiate" | "renew_if" | "renew" | "cancel" | "remind"
   otherEmail?: string; otherPhone?: string
   demo?: boolean; // seeded demo data, never a real customer's
+  agreedAt?: number; // when they approved accepting an offer: only then is a "Done" card sent
 };
 export type Settings = { voice?: string; language?: "auto" | "Hungarian" | "English" };
 export const VOICES = ["auto", "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Sulafat", "Achird"];
@@ -369,7 +370,10 @@ export function rememberCall(from: string, summary: string) {
 }
 
 // A channel that can also send buttons and lists has `rich` (Meta); others get numbered text.
-export type Send = ((to: string, body: string) => Promise<unknown>) & { rich?: (to: string, interactive: object) => Promise<unknown> };
+export type Send = ((to: string, body: string) => Promise<unknown>) & {
+  rich?: (to: string, interactive: object) => Promise<unknown>;
+  image?: (to: string, png: Uint8Array) => Promise<unknown>; // a card picture (voice/rich.ts), Meta only
+};
 
 // Twilio signs every webhook: HMAC-SHA1 of the URL plus the sorted form fields.
 export function signed(url: string, params: Record<string, string>, signature: string) {
@@ -401,6 +405,17 @@ export const metaSend: Send = async (to, body) => {
 };
 
 metaSend.rich = (to, interactive) => graph("messages", { recipient_type: "individual", to, type: "interactive", interactive });
+// A card picture: uploaded to Meta first (Meta recommends a media id over a link), then sent.
+metaSend.image = async (to, png) => {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", "image/png");
+  form.append("file", new Blob([new Uint8Array(png)], { type: "image/png" }), "card.png");
+  const res = await fetch(`${GRAPH}/${env("META_PHONE_ID")}/media`, { method: "POST", headers: metaAuth(), body: form });
+  const up = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+  if (!res.ok || !up.id) throw new Error(`Meta media upload: ${up.error?.message ?? res.status}`);
+  return graph("messages", { recipient_type: "individual", to, type: "image", image: { id: up.id } });
+};
 
 export function metaSigned(raw: string, signature: string) {
   if (!env("META_APP_SECRET")) return true;
@@ -554,7 +569,7 @@ export type Phone = {
   callCustomer(to: string): Promise<unknown>;
   callOtherSide(
     brief: { to: string; customer: string; job: string; asks: string[] },
-    report: (text: string) => void,
+    report: (text: string, outcome?: any) => void, // outcome: the call's report_outcome arguments, when there are any
   ): Promise<string>; // what to tell the chat agent about the call
 };
 

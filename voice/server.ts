@@ -80,6 +80,7 @@ function instructions(b: Brief) {
       : `The customer has no other offer yet, so do not claim one.`,
     `Never invent offers, facts or deadlines. Never agree to buy, book, sign or pay for anything: say the customer will decide after reading it in writing.`,
     `Repeat every price and date back to confirm it. When you have the price, or they cannot give one, thank them, say goodbye, then call report_outcome.`,
+    `Record every distinct offer they make in offers, including temporary ones.`,
     `If you reach a recorded menu, voicemail or hold music, call report_outcome with reached_person false.`,
   ].join("\n");
 }
@@ -108,6 +109,21 @@ const OUTCOME = {
         },
       },
       summary: { type: "string", description: "Two sentences in English" },
+      offers: {
+        type: "array",
+        description: "Every distinct offer they made, including temporary ones",
+        items: {
+          type: "object",
+          properties: {
+            price: { type: "number", description: "Price per period, as they said it" },
+            currency: { type: "string" },
+            permanent: { type: "boolean", description: "false if the price is only for a while" },
+            lock_in_months: { type: "number", description: "Months they must stay; 0 or leave out if none" },
+            note: { type: "string", description: "What else comes with it, in English" },
+          },
+          required: ["price"],
+        },
+      },
     },
     required: ["reached_person", "summary"],
   },
@@ -278,7 +294,7 @@ async function openai(b: Brief, h: Hooks): Promise<Model> {
 
 // Rings a phone number from our own number (SIP, voice/agent/bot.py). Its result goes to `report`.
 const SIP = !!env("SIP_USER");
-async function phoneCall(brief: Omit<Brief, "provider">, report: (text: string) => void) {
+async function phoneCall(brief: Omit<Brief, "provider">, report: (text: string, outcome?: any) => void) {
   const to = brief.to.replace(/\D/g, "");
   const hungarian = to.startsWith("36");
   const ref = randomUUID();
@@ -318,7 +334,7 @@ async function dial(brief: Omit<Brief, "provider">, onDone?: Call["onDone"]) {
 }
 
 // ---- Calling the other side on WhatsApp. Meta allows it only after that person agreed to be called.
-type Outbound = { brief: Omit<Brief, "provider">; report: (text: string) => void };
+type Outbound = { brief: Omit<Brief, "provider">; report: (text: string, outcome?: any) => void }; // outcome: report_outcome's arguments
 const asked = new Map<string, Outbound>(); // their number -> the call waiting for their yes
 const placed = new Map<string, Outbound["report"]>(); // call reference -> where the result goes
 const AGENT = env("AGENT_URL", "http://127.0.0.1:8788");
@@ -388,7 +404,7 @@ const phone: Phone = {
     }
     const said = await viaWhatsapp({ brief: b, report });
     if (said) return said;
-    await dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`));
+    await dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`, o));
     return "The call is being placed. The customer gets the result when it ends.";
   },
 };
@@ -516,7 +532,7 @@ const server = createServer(async (req, res) => {
         const report = placed.get(ref);
         placed.delete(ref);
         if (name === "call_failed") report?.(`The WhatsApp call did not connect: ${args.reason ?? "no answer"}.`);
-        else report?.(`The call ended. ${args.summary ?? ""}${args.next_step ? `\nNext step: ${args.next_step}` : ""}`);
+        else report?.(`The call ended. ${args.summary ?? ""}${args.next_step ? `\nNext step: ${args.next_step}` : ""}`, args);
         return json(res, 200, { result: "ok", hangup: true });
       }
       if (name !== OUTCOME.name)
