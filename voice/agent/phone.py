@@ -31,6 +31,8 @@ def dialin_call(body: dict) -> dict | None:
 def dialout_failure(to: str, error) -> str:
     """What to tell the person when Daily could not ring a number."""
     text = str(error or "")
+    if "not enabled" in text.lower():  # e.g. "dial-out to PhoneNumber is not enabled for domain"
+        return "our phone number cannot place calls yet: Daily has to turn on calls out for our account"
     if not re.sub(r"\D", "", to).startswith("1"):
         return (
             "our phone number can only call US and Canada numbers until Daily turns on international calls "

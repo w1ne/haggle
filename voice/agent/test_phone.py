@@ -43,6 +43,11 @@ class DialoutFailure(unittest.TestCase):
     def test_international_is_explained(self):
         self.assertIn("only call US and Canada", dialout_failure("36201234567", "dialout not allowed"))
 
+    def test_dialout_not_enabled_at_all(self):
+        err = 'Dialout(Properties(CallClientError("dial-out to PhoneNumber is not enabled for domain. Contact support")))'
+        self.assertIn("cannot place calls yet", dialout_failure("12025550123", err))
+        self.assertIn("cannot place calls yet", dialout_failure("36201234567", err))
+
     def test_us_number_gives_the_reason(self):
         msg = dialout_failure("12025550123", {"errorMsg": "busy"})
         self.assertNotIn("US and Canada", msg)
