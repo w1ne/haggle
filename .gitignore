@@ -7,3 +7,5 @@ node_modules
 .wrangler
 
 voice/.data/
+voice/agent/.venv/
+__pycache__/

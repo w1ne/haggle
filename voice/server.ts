@@ -11,7 +11,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { PLAIN } from "./plain.ts";
-import { whatsappCall } from "./wacall.ts";
 import { VOICE_TOOLS, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
@@ -182,8 +181,7 @@ type Hooks = {
   done(outcome: unknown): void;
 };
 
-// `raw`: the caller is not a phone line, so audio passes as plain PCM (16 kHz in, 24 kHz out).
-async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
+async function gemini(b: Brief, h: Hooks): Promise<Model> {
   // The library's default API version answers 404 for live sessions with this kind of key.
   const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
   const up = upsampler();
@@ -211,7 +209,7 @@ async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
         const c = m.serverContent;
         if (c?.interrupted) h.clear();
         for (const p of c?.modelTurn?.parts ?? [])
-          if (p.inlineData?.data) h.play(raw ? Buffer.from(p.inlineData.data, "base64") : down(Buffer.from(p.inlineData.data, "base64")));
+          if (p.inlineData?.data) h.play(down(Buffer.from(p.inlineData.data, "base64")));
         if (c?.inputTranscription?.text) h.say("them", c.inputTranscription.text);
         if (c?.outputTranscription?.text) h.say("agent", c.outputTranscription.text);
         for (const f of m.toolCall?.functionCalls ?? []) {
@@ -230,7 +228,7 @@ async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
   session.sendRealtimeInput({ text: "The call has just been answered. Start speaking now." });
   return {
     audioIn: (mulaw) =>
-      session!.sendRealtimeInput({ audio: { data: (raw ? mulaw : up(mulaw)).toString("base64"), mimeType: "audio/pcm;rate=16000" } }),
+      session!.sendRealtimeInput({ audio: { data: up(mulaw).toString("base64"), mimeType: "audio/pcm;rate=16000" } }),
     close: () => session!.close(),
   };
 }
@@ -332,30 +330,39 @@ const server = createServer(async (req, res) => {
       res.writeHead(200).end();
       const body = JSON.parse(raw || "{}");
       for (const p of metaMessages(body)) whatsapp(p, metaSend, phone).catch((e) => console.error("whatsapp", e));
-      // A voice call to our WhatsApp number: answer it with the same interviewer as the phone line.
-      for (const e of body.entry ?? [])
-        for (const ch of e.changes ?? [])
-          for (const call of ch.value?.calls ?? [])
-            whatsappCall(call, (from, hooks) =>
-              gemini(
-                { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from), memory: memoryOf(from) },
-                {
-                  play: hooks.play,
-                  clear: hooks.clear,
-                  say: () => {},
-                  done(outcome) {
-                    hooks.done(outcome);
-                    const summary = (outcome as { summary?: string }).summary;
-                    if (!from || !summary) return;
-                    rememberCall(from, summary);
-                    metaSend(from, `From our call: ${summary}${voiceContext(from) ? "" : "\n\nSend me a photo or PDF of the document and I'll start."}`);
-                  },
-                },
-                true,
-              ),
-            ).catch((err) => console.error("whatsapp call", err));
+      // A voice call to our WhatsApp number: the voice agent (agent/bot.py, Pipecat) answers it.
+      if (body.entry?.some((e: any) => e.changes?.some((ch: any) => ch.value?.calls?.length)))
+        fetch(`${env("AGENT_URL", "http://127.0.0.1:8788")}/call`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-voice-secret": SECRET },
+          body: raw,
+        }).catch((err) => console.error("voice agent:", err.message));
       return;
     }
+    // The voice agent asks what to say to this caller, and hands back every tool call.
+    if (url.pathname === "/voice/brief" || url.pathname === "/voice/tool") {
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
+      if (req.method === "GET") {
+        const from = url.searchParams.get("from") ?? "";
+        const b: Brief = { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from), memory: memoryOf(from) };
+        return json(res, 200, {
+          instructions: instructions(b),
+          language: from.replace(/\D/g, "").startsWith("36") ? "hu-HU" : "en-US",
+          tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...VOICE_TOOLS],
+        });
+      }
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const { from = "", name = "", args = {} } = JSON.parse(raw || "{}");
+      if (name !== OUTCOME.name)
+        return json(res, 200, { result: await voiceAct(from, name, args, metaSend).catch((e) => `Failed: ${e instanceof Error ? e.message : e}`) });
+      if (from && args.summary) {
+        rememberCall(from, args.summary);
+        metaSend(from, `From our call: ${args.summary}${voiceContext(from) ? "" : "\n\nSend me a photo or PDF of the document and I'll start."}`).catch((e) => console.error("follow-up", e));
+      }
+      return json(res, 200, { result: "ok", hangup: true });
+    }
+
     if (req.method === "POST" && url.pathname === "/call-me") {
       // The customer typed their number on the site: ring them and interview them.
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, { error: "Wrong or missing secret." });
