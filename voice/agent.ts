@@ -17,17 +17,21 @@ import { Composio } from "@composio/core";
 import { MastraProvider } from "@composio/mastra";
 import { z } from "zod";
 import { PLAIN } from "./plain.ts";
+import * as R from "./rich.ts";
 import { money, termValue, won, type Audit, type Extraction, type ReplyReview } from "../web/lib/schema.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;
 const WEB = env("WEB_URL", "https://pariti.co");
 
 // Sends a WhatsApp message; with `buttons` (up to 3, 20 characters each) as reply buttons.
-export type Send = (to: string, body: string, buttons?: string[]) => Promise<unknown>;
+export type Send = ((to: string, body: string, buttons?: string[]) => Promise<unknown>) & {
+  rich?: (to: string, interactive: object) => Promise<unknown>; // a list or bound reply buttons (voice/rich.ts), Meta only
+  image?: (to: string, png: Uint8Array) => Promise<unknown>; // a card picture (voice/rich.ts), Meta only
+};
 // What the agent may do on the phone. The server supplies it.
 export type Phone = {
   callCustomer(to: string): Promise<string>;
-  callOtherSide(brief: { to: string; customer: string; job: string; asks: string[] }, report: (text: string) => void): Promise<string>;
+  callOtherSide(brief: { to: string; customer: string; job: string; asks: string[] }, report: (text: string, outcome?: any) => void): Promise<string>;
 };
 
 // --- Memory: one thread per person, keyed by their phone digits. ---
@@ -42,6 +46,18 @@ const Deal = z.object({
   renews: z.string().optional(),
   status: z.enum(STATUSES),
   evidence: z.string().optional().describe("For agreed: what the other side wrote or said that confirms it"),
+  // Numbers for code to calculate with (voice/rich.ts, the cards): never added up by the model.
+  amount: z.number().optional().describe("What they pay per period, as a number"),
+  newAmount: z.number().optional().describe("The new price per period, once offered or agreed"),
+  currency: z.string().optional().describe("ISO 4217: HUF, EUR, USD"),
+  period: z.enum(["month", "year"]).optional(),
+  noticeDays: z.number().optional(),
+  maxPrice: z.number().optional().describe("The most they want to pay per period"),
+  goal: z.enum(["negotiate", "renew_if", "renew", "cancel", "remind"]).optional(),
+  otherEmail: z.string().optional(),
+  otherPhone: z.string().optional(),
+  agreedAt: z.number().optional().describe("Set by code when they approve accepting an offer"),
+  demo: z.boolean().optional().describe("Demo data loaded with the demo command, not a real contract"),
 });
 export type Deal = z.infer<typeof Deal>;
 const Profile = z.object({
@@ -71,7 +87,7 @@ const threadOf = (from: string) => `chat-${digits(from)}`;
 const where = (from: string) => ({ threadId: threadOf(from), resourceId: digits(from) });
 
 // Per-person data that is not for the model: settings, the document being negotiated, Google email, bills address id.
-type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; mail?: string; seen?: string[] };
+type Meta = { rich?: R.RichState; settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; mail?: string; seen?: string[] };
 async function thread(from: string) {
   return (await memory.getThreadById({ threadId: threadOf(from) })) ?? (await memory.createThread({ ...where(from), title: digits(from) }));
 }
@@ -90,6 +106,11 @@ export async function profile(from: string): Promise<Profile> {
 async function saveProfile(from: string, p: Profile) {
   await thread(from);
   await memory.updateWorkingMemory({ ...where(from), workingMemory: JSON.stringify(p) });
+}
+// Their deals, and saving them back (voice/rich.ts: taps, approvals, the demo command).
+export const dealsOf = async (from: string) => (await profile(from)).deals ?? [];
+export async function saveDeals(from: string, deals: Deal[]) {
+  await saveProfile(from, { ...(await profile(from)), deals: deals.map((d) => Deal.parse(d)) });
 }
 
 // Documents sent in the chat wait here until check_document runs (not kept across restarts).
@@ -307,6 +328,15 @@ const trackDeal = createTool({
     renews_on: z.string().optional().describe("When it renews or ends, if known."),
     status: z.enum(STATUSES),
     evidence: z.string().optional().describe("Required for agreed: the words of the other side that confirm the new terms."),
+    amount: z.number().optional().describe("What they pay per period, as a number, e.g. 9990."),
+    new_amount: z.number().optional().describe("The new price per period once the other side offered or agreed it."),
+    currency: z.string().optional().describe("ISO 4217 code: HUF, EUR, USD."),
+    period: z.enum(["month", "year"]).optional(),
+    notice_days: z.number().optional().describe("Days of notice needed to cancel or change before renewal."),
+    max_price: z.number().optional().describe("The most they are willing to pay per period."),
+    goal: z.enum(["negotiate", "renew_if", "renew", "cancel", "remind"]).optional(),
+    other_email: z.string().optional(),
+    other_phone: z.string().optional(),
   }),
   execute: async (a, c) => {
     if (a.status === "agreed" && !a.evidence?.trim()) return "Not saved: 'agreed' needs evidence, the other side's own words confirming it.";
@@ -316,6 +346,10 @@ const trackDeal = createTool({
     let d = deals.find((x) => x.id === a.id);
     if (!d) deals.push((d = { id: Math.max(0, ...deals.map((x) => x.id)) + 1, what: a.what ?? "contract", status: "found" }));
     Object.assign(d, { status: a.status }, a.what && { what: a.what }, a.other_side && { other: a.other_side }, a.cost && { cost: a.cost }, a.renews_on && { renews: a.renews_on }, a.evidence && { evidence: a.evidence });
+    // The numbers voice/rich.ts and the cards calculate with.
+    const num = (v?: number) => (v != null && Number.isFinite(v) && v >= 0 ? v : undefined);
+    Object.assign(d, num(a.amount) != null && { amount: a.amount }, num(a.new_amount) != null && { newAmount: a.new_amount }, num(a.notice_days) != null && { noticeDays: a.notice_days }, num(a.max_price) != null && { maxPrice: a.max_price });
+    Object.assign(d, /^[A-Za-z]{3}$/.test(a.currency ?? "") && { currency: a.currency!.toUpperCase() }, a.period && { period: a.period }, a.goal && { goal: a.goal }, a.other_email && { otherEmail: a.other_email }, a.other_phone && { otherPhone: a.other_phone });
     await saveProfile(from, { ...p, deals });
     return `Saved as deal #${d.id}.`;
   },
@@ -450,7 +484,7 @@ const connectGoogle = createTool({
   },
 });
 
-const TOOLS = { sendDashboardLink, askWithButtons, connectGoogle, trackDeal, followUpTool, checkDocument, messageForOtherSide, readTheirReply, callCustomer, callOtherSide };
+const TOOLS = { sendDashboardLink, askWithButtons, connectGoogle, trackDeal, followUpTool, checkDocument, messageForOtherSide, readTheirReply, callCustomer, callOtherSide, ...R.RICH_TOOLS };
 
 // --- The agent. ---
 const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and gets people's bills and contracts lowered: phone, internet, energy, insurance, rent, subscriptions, quotes. You find what they really pay, then negotiate it down, and you keep an eye on renewals so they never overpay again.
@@ -484,7 +518,9 @@ You act through your tools. Decide yourself which to use; do not ask permission 
 - They want to talk, or say yes to the onboarding call: call_customer. They can also tap the call button at the top of this chat. They want you to phone the other side: call_other_side, once you have the number and their name.
 - They ask for their dashboard, account or settings, or want to see what you keep about them: send_dashboard_link. Bills can also reach you by email: each person has their own forwarding address, shown on the dashboard.
 
-Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from them or from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
+Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from them or from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.
+
+${R.RICH_PROMPT}`;
 
 // After every turn: a deal that is still open and has no follow-up planned gets one in two days.
 const loopIsClosed = {
@@ -571,7 +607,7 @@ export async function schedule(from: string, hours: number, why: string, dealId?
 export async function closeLoop(from: string) {
   const next = await pending(from);
   const planned = new Set(next.map((p) => p.dealId));
-  const open = ((await profile(from)).deals ?? []).filter((d) => !DONE.includes(d.status));
+  const open = ((await profile(from)).deals ?? []).filter((d) => !DONE.includes(d.status) && !d.demo); // demo deals get no follow-ups
   for (const d of open) if (!planned.has(d.id)) await schedule(from, 48, `See where deal #${d.id} (${d.what}) stands and take the next step.`, d.id);
   if (open.length && !next.some((p) => p.weekly)) await schedule(from, WEEKLY_HOURS, "Weekly check-in", undefined, true);
   // Google connected: Composio triggers are on and a daily look-back is planned.
@@ -608,6 +644,8 @@ async function think(from: string, text: string, send: Send, phone?: Phone) {
     toolCallConcurrency: 1,
     // The last step must answer the person, not call more tools.
     prepareStep: ({ stepNumber }) => (stepNumber >= 11 ? { toolChoice: "none" as const } : undefined),
+    // A list or approval buttons are in front of them (voice/rich.ts): the turn is theirs, so a tap is not met with "Still working".
+    stopWhen: ({ steps }: { steps: { toolCalls?: { toolName: string }[] }[] }) => !!steps.at(-1)?.toolCalls?.some((t) => R.HANDS_OVER.has(t.toolName)),
     onStepFinish: async (s) => {
       // SKIP: the agent decided there is nothing worth telling them (e.g. a scanned email that is not a bill).
       if (s.text?.trim() && s.text.trim() !== "SKIP") await send(from, s.text.trim());
@@ -712,7 +750,7 @@ export async function memoryOf(from: string) {
   return [
     ...(p.name ? [`Name: ${p.name}`] : []),
     ...(p.facts ?? []),
-    ...(p.deals ?? []).map((d) => `Deal #${d.id}: ${d.what}${d.other ? ` with ${d.other}` : ""}${d.cost ? `, ${d.cost}` : ""}${d.renews ? `, renews ${d.renews}` : ""}. Status: ${d.status}.`),
+    ...(p.deals ?? []).map((d) => `${d.demo ? "[DEMO DATA] " : ""}Deal #${d.id}: ${d.what}${d.other ? ` with ${d.other}` : ""}${d.cost ? `, ${d.cost}` : ""}${d.renews ? `, renews ${d.renews}` : ""}${d.noticeDays != null ? `, ${d.noticeDays} days notice` : ""}${d.maxPrice != null ? `, pays at most ${d.maxPrice}` : ""}. Status: ${d.status}.`),
     ...next.filter((f) => !f.scan).map((f) => `Follow-up ${new Date(f.at).toISOString().slice(0, 16)} UTC${f.dealId ? ` (deal #${f.dealId})` : ""}: ${f.why}`),
   ].join("\n");
 }

@@ -97,7 +97,7 @@ const OUTCOME = {
 
 // ---- Calls we place. The voice agent rings the number (SIP line or WhatsApp) and runs the call.
 // Each call has a reference; its result goes to `report`. A call with the customer ends in their own chat.
-type Placed = { report: (text: string) => void; customer?: boolean };
+type Placed = { report: (text: string, outcome?: any) => void; customer?: boolean }; // outcome: report_outcome's arguments
 const placed = new Map<string, Placed>();
 const asked = new Map<string, { brief: Brief; p: Placed }>(); // WhatsApp: their number -> the call waiting for their yes
 const summaries = new Map<string, string>(); // a customer call's report_outcome summary, until the call ends
@@ -329,7 +329,7 @@ app.post("/voice/tool", async (c) => {
     if (p && !p.customer) {
       // A call to the other side: its result goes to the customer who asked for it.
       placed.delete(ref);
-      p.report(`The call ended. ${args.summary ?? ""}`);
+      p.report(`The call ended. ${args.summary ?? ""}`, args);
     } else if (args.summary) summaries.set(key, String(args.summary));
     return c.json({ result: "ok", hangup: true });
   }

@@ -5,6 +5,7 @@ import { createHmac } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import PostalMime from "postal-mime";
 import * as A from "./agent.ts";
+import * as R from "./rich.ts";
 import type { Phone, Send } from "./agent.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;
@@ -104,6 +105,31 @@ export const metaSend: Send = async (to, body, buttons) => {
   }
 };
 
+// voice/rich.ts: lists and reply buttons bound to one approval, and card pictures. Same rules as metaSend:
+// skipped without WhatsApp keys, and outside the 24-hour window the text goes as the template.
+const offline = (n: string, what: string) => !env("META_TOKEN") || !env("META_PHONE_ID") ? (console.log(`whatsapp: not set up on this server; skipped ${what} to …${n.slice(-4)}`), true) : false;
+metaSend.rich = async (to, interactive: any) => {
+  const n = A.digits(to);
+  if (offline(n, `a ${interactive.type} message`)) return;
+  const out = await graph("messages", { recipient_type: "individual", to: n, type: "interactive", interactive }).catch(async (e: Error & { code?: number }) => {
+    if (e.code === OUTSIDE_WINDOW) return void (await sendTemplate(n, interactive.body?.text ?? ""));
+    throw e; // rich.ts falls back to numbered text
+  });
+  if (out?.messages?.[0]?.id) recent.set(out.messages[0].id, { to: n, body: interactive.body?.text ?? "" });
+};
+metaSend.image = async (to, png) => {
+  const n = A.digits(to);
+  if (offline(n, "a card picture")) return;
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", "image/png");
+  form.append("file", new Blob([new Uint8Array(png)], { type: "image/png" }), "card.png");
+  const res = await fetch(`${GRAPH}/${env("META_PHONE_ID")}/media`, { method: "POST", headers: metaAuth(), body: form });
+  const up = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+  if (!res.ok || !up.id) throw new Error(`Meta media upload: ${up.error?.message ?? res.status}`);
+  await graph("messages", { recipient_type: "individual", to: n, type: "image", image: { id: up.id } });
+};
+
 // Delivery statuses from the webhook: a message that failed because the window closed gets the template.
 export function metaFailures(b: any) {
   for (const e of b?.entry ?? [])
@@ -155,10 +181,15 @@ export function metaMessages(body: any): Record<string, string>[] {
       for (const m of ch.value?.messages ?? []) {
         if (m.interactive?.call_permission_reply) continue; // handled by the server, not the chat agent
         const file = m.image ?? m.document ?? m.audio;
+        // A tap on a voice/rich.ts button or list row carries its id; taps on the agent's own buttons (b0..b2) stay plain text.
+        const tapped = m.interactive?.button_reply ?? m.interactive?.list_reply;
+        const ours = tapped?.id && !/^b\d$/.test(String(tapped.id));
         out.push({
           From: m.from,
           // Typed text, a tapped reply button (ours, or a template's quick reply), or a file's caption.
-          Body: m.text?.body ?? m.interactive?.button_reply?.title ?? m.button?.text ?? file?.caption ?? "",
+          Body: m.text?.body ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? m.button?.text ?? file?.caption ?? "",
+          ...(ours ? { Reply: String(tapped.id) } : {}),
+          ProfileName: String(ch.value?.contacts?.find((x: any) => x.wa_id === m.from)?.profile?.name ?? ""),
           NumMedia: file ? "1" : "0",
           ...(file ? { MediaUrl0: `meta:${file.id}`, MediaContentType0: file.mime_type ?? "application/octet-stream" } : {}),
         });
@@ -188,6 +219,11 @@ export async function transcribe(audio: Buffer, mimeType: string) {
 // One incoming WhatsApp message. The agent answers through `send`, possibly several times.
 export async function whatsapp(p: Record<string, string>, send: Send, phone?: Phone) {
   const from = p.From;
+  // voice/rich.ts first: taps on its buttons and lists, "my deals", the demo command, the change after Edit,
+  // a phone number it asked for. They are answered by code, even while the agent is busy.
+  const quick = await R.first(p, send, phone).catch((e) => (console.error("rich:", e), undefined));
+  if (quick === true) return;
+  if (typeof quick === "string") p = { ...p, Body: quick };
   if (A.busy(from)) return send(from, "Still working on the last one. One moment.");
   try {
     // The WhatsApp number is the account: on first contact it gets its website (Clerk) user too.
@@ -203,7 +239,7 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       for (let i = 0; i < n; i++) files.push({ data: await media(p[`MediaUrl${i}`]), type: p[`MediaContentType${i}`] });
       A.setDocument(from, { files });
       text = `[The customer attached ${n} file(s): ${files.map((f) => f.type).join(", ")}]\n${text}`;
-    } else if (text.length > 300) A.setDocument(from, { pasted: text });
+    } else if (text.length > 300 && !text.startsWith("[")) A.setDocument(from, { pasted: text }); // a [Tapped …] note is not a document
     if (/^(dashboard|settings|account|beállítások|my data)$/i.test(text)) {
       if (A.clerkOn()) {
         const link = await A.dashboardLink(from).catch((e) => (console.error("dashboard link:", e.message), ""));
@@ -218,6 +254,12 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
     await A.turn(from, text || "(empty message)", send, phone);
   } catch (e) {
     console.error("whatsapp turn:", e);
+    // The AI service failing (busy, over quota) is not shown to the person as raw JSON.
+    const status = (e as { status?: number; statusCode?: number })?.status ?? (e as { statusCode?: number })?.statusCode;
+    if (status === 429 || status === 503 || (e instanceof Error && e.message.trimStart().startsWith("{"))) {
+      const hu = (await R.langFor(from)) === "Hungarian";
+      return send(from, hu ? "Most nem tudok gondolkodni: a mesterséges intelligencia szolgáltatás túlterhelt. Próbáld újra pár perc múlva." : "I can't think right now: the AI service is overloaded. Try again in a few minutes.");
+    }
     return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
   }
 }
