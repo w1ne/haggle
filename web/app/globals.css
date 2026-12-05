@@ -1,12 +1,33 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+  --font-serif: var(--font-fraunces), Georgia, serif;
   --font-mono: var(--font-geist-mono);
 }
 
+/* The landing page palette. */
+@theme {
+  --color-cream: #faf5ec;
+  --color-paper: #fffdf8;
+  --color-wheat: #ede3cf;
+  --color-sand: #f6e3b0;
+  --color-line: #e3d8c3;
+  --color-ink: #1f3d36;
+  --color-ink-deep: #14221e;
+  --color-muted: #4f625c;
+  --color-faint: #6b7a75;
+  --color-clay: #d9663f;
+  --color-rust: #a94a27;
+  --color-gold: #e9b44c;
+  --color-mist: #e8e1d0;
+  --color-bubble: #d9f2d0;
+  --color-link: #0b5e78;
+}
+
+/* The settings and privacy pages stay dark; the landing page paints its own background. */
 body {
   background: #09090b;
   color: #fafafa;
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-family: var(--font-sans);
 }

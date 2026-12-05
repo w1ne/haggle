@@ -1,1126 +1,611 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState, type ReactNode } from "react";
 import Talk from "./talk";
 import {
-  money,
-  termValue,
-  won,
-  type Audit,
-  type Extraction,
-  type Money,
-  type ReplyReview,
-  type StreamEvent,
-} from "@/lib/schema";
-import {
-  exampleAudit,
-  exampleExtraction,
-  quoteAudit,
-  quoteExtraction,
-} from "@/lib/example";
+  CONTRACTS,
+  DEMO,
+  OPTIONS,
+  bestWon,
+  ft,
+  owedTotal,
+  waHref,
+  yearlySaving,
+  yearlyToSave,
+  type ContractState,
+} from "@/lib/landing";
 
-type Lane = {
-  id: string;
-  name: string;
-  isCurrent: boolean;
-  email: string | null;
-  phone: string | null;
-  url: string | null;
-  why: string;
-  subject: string;
-  body: string;
-  status: "draft" | "sent" | "replied";
-  reply: string;
-  review: ReplyReview | null;
-  busy: boolean;
-  open: boolean;
+// The pitch page. The product itself lives in WhatsApp; every call to action opens it.
+
+function Logo({ size = 34, inverted = false }: { size?: number; inverted?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 34 34" aria-hidden="true">
+      <circle cx="17" cy="17" r="17" fill={inverted ? "#FAF5EC" : "#1F3D36"} />
+      <rect x="9" y="12" width="16" height="3.5" rx="1.75" fill={inverted ? "#1F3D36" : "#FAF5EC"} />
+      <rect x="9" y="18.5" width="16" height="3.5" rx="1.75" fill="#E9B44C" />
+    </svg>
+  );
+}
+
+const pill =
+  "inline-flex min-h-11 items-center justify-center rounded-full bg-clay px-6 py-3 font-semibold text-cream no-underline transition hover:bg-rust";
+const h2 = "m-0 font-serif text-[34px] font-medium leading-[1.1] sm:text-[44px]";
+
+/* ---------- Hero ---------- */
+
+const QUICK = ["My phone bill", "My home internet", "A subscription I forgot", "A freelance contract"];
+
+function Hero() {
+  const [q, setQ] = useState("");
+  return (
+    <section className="mx-auto max-w-[1120px] px-6 pb-14 pt-16 text-center sm:pt-[88px]">
+      <h1 className="m-0 font-serif text-[52px] font-medium leading-[1.02] tracking-[-1.5px] sm:text-[84px]">
+        Every contract you signed, <span className="italic text-clay">handled</span>.
+      </h1>
+      <p className="mx-auto mt-6 max-w-[720px] text-lg text-muted sm:text-[21px]">
+        Phone, internet, subscriptions, the gym, your freelance clients. Forward them to Pariti on WhatsApp. It
+        watches every renewal, calls for a better price, flags the bad clauses and chases what you are owed. You
+        just text yes.
+      </p>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          window.open(waHref(q), "_blank", "noopener");
+        }}
+        className="mx-auto mt-10 flex max-w-[760px] flex-wrap items-center gap-2.5 rounded-[28px] border-[1.5px] border-line bg-paper py-2.5 pl-7 pr-2.5 shadow-[0_10px_30px_rgba(31,61,54,0.08)] sm:rounded-full"
+      >
+        <label htmlFor="q" className="font-semibold">
+          I want to fix
+        </label>
+        <input
+          id="q"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="my phone bill, a client contract..."
+          className="min-h-11 min-w-0 flex-[1_1_200px] border-0 bg-transparent text-lg text-ink outline-none placeholder:text-faint"
+        />
+        <button type="submit" className={`${pill} text-[19px]`}>
+          Handle it
+        </button>
+      </form>
+
+      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+        {QUICK.map((label) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => setQ(label.toLowerCase())}
+            className="min-h-11 cursor-pointer rounded-full border-[1.5px] border-line bg-paper px-[18px] py-2.5 text-base text-ink transition hover:border-ink"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-7 text-[15px] text-muted">
+        No app, no forms. Your chat continues on WhatsApp.
+      </p>
+      <Contracts />
+    </section>
+  );
+}
+
+/* ---------- "Your 6 contracts": what Pariti keeps an eye on for one person ---------- */
+
+const STATE_STYLE: Record<ContractState, { dot: string; chip: string }> = {
+  act: { dot: "bg-clay", chip: "bg-clay text-cream" },
+  soon: { dot: "bg-gold", chip: "bg-sand text-ink" },
+  ok: { dot: "bg-[#5E9E7E]", chip: "bg-bubble text-ink" },
 };
 
-type Feed = { kind: "step" | "search" | "note"; text: string };
-type Saved = { extraction: Extraction; audit: Audit; lanes: Lane[] };
+function Contracts() {
+  const needs = CONTRACTS.filter((c) => c.state === "act").length;
+  return (
+    <div className="mx-auto mt-14 max-w-[960px] overflow-hidden rounded-[28px] border-[1.5px] border-line bg-paper text-left shadow-[0_20px_50px_rgba(31,61,54,0.10)]">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b-[1.5px] border-line px-6 py-5 sm:px-8">
+        <div>
+          <div className="text-sm text-muted">Your contracts (illustrative)</div>
+          <div className="font-serif text-[40px] font-medium leading-none sm:text-[48px]">
+            {CONTRACTS.length} contracts. <span className="italic text-clay">{needs} need you.</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-sm text-muted">
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#5E9E7E] opacity-60" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#5E9E7E]" />
+          </span>
+          Pariti is watching all of them
+        </div>
+      </div>
+      <ul className="m-0 grid list-none gap-px bg-line p-0 sm:grid-cols-2">
+        {CONTRACTS.map((c) => (
+          <li key={c.name} className="flex items-start gap-3.5 bg-paper px-6 py-4 sm:px-8">
+            <span className={`mt-2 h-2.5 w-2.5 flex-none rounded-full ${STATE_STYLE[c.state].dot}`} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="min-w-0 font-semibold">{c.name}</span>
+                <span className="flex-none text-[15px] tabular-nums">{c.cost}</span>
+              </div>
+              <div className="text-sm text-muted">
+                {c.kind} · {c.note}
+              </div>
+              <span className={`mt-2 inline-block rounded-full px-2.5 py-[3px] text-[13px] font-semibold ${STATE_STYLE[c.state].chip}`}>
+                {c.doing}
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-baseline justify-between gap-3 bg-ink px-6 py-5 text-cream sm:px-8">
+        <span className="text-mist">Found so far</span>
+        <span className="font-serif text-[26px] font-medium sm:text-[30px]">
+          <span className="text-gold">{ft(yearlyToSave)}</span> a year to save,{" "}
+          <span className="text-gold">{ft(owedTotal)}</span> you are owed
+        </span>
+      </div>
+    </div>
+  );
+}
 
-const KEY = "pariti:v2";
-const EX = money(exampleExtraction, exampleAudit);
-const exFmt = (n: number) =>
-  new Intl.NumberFormat("en", {
-    style: "currency",
-    currency: "HUF",
-    maximumFractionDigits: 0,
-  }).format(n);
+/* ---------- One chat, three tabs ---------- */
 
-function buildLanes(x: Extraction, a: Audit): Lane[] {
-  const base = {
-    status: "draft" as const,
-    reply: "",
-    review: null,
-    busy: false,
-  };
-  return [
-    {
-      id: "current",
-      name: x.vendor.name,
-      isCurrent: true,
-      email: x.vendor.email,
-      phone: x.vendor.phone,
-      url: null,
-      why:
-        x.docType === "contract"
-          ? "The other side of this contract"
-          : "Your current quote",
-      subject: a.counterOffer.subject,
-      body: a.counterOffer.body,
-      open: true,
-      ...base,
-    },
-    ...a.competitors.map((c, i) => ({
-      id: `c${i}`,
-      name: c.name,
-      isCurrent: false,
-      email: c.email,
-      phone: c.phone,
-      url: c.url,
-      why: c.why,
-      subject: a.rfq.subject,
-      body: a.rfq.body,
-      open: false,
-      ...base,
-    })),
+const [optStay] = OPTIONS;
+const CONVO: [("me" | "bot"), string][][] = [
+  [
+    ["me", "Photo of my mobile bill"],
+    ["bot", `Got it. You pay ${ft(DEMO.before)} a month to ${DEMO.provider}. Your loyalty period has ended, so you can leave any time.`],
+    ["bot", `${DEMO.pooled} people on ${DEMO.provider} are in the same spot this month. Pooled together, we have more leverage. Want me to ask for a better price?`],
+  ],
+  [
+    ["me", "Yes, go ahead."],
+    ["bot", "I will call your provider and its rivals. I tell each one that I am an AI acting for you and that a written record is made. I promise nothing."],
+    ["bot", `${DEMO.provider} moved to ${ft(optStay.price)} a month for the same 20 GB. ${DEMO.rivals.join(" and ")} made offers too. Here are your options.`],
+  ],
+  [
+    ["me", "I take the first one."],
+    ["bot", `Done. ${DEMO.provider} confirmed in writing. You have the call records and your receipt below.`],
+  ],
+];
+
+function OneChat() {
+  const [tab, setTab] = useState(0);
+  return (
+    <section className="mx-auto flex max-w-[1120px] flex-wrap items-center gap-14 px-6 pb-[72px] pt-10">
+      <div className="min-w-0 flex-[1_1_380px]">
+        <h2 className={h2}>One chat. Everything handled.</h2>
+        <p className="mb-6 mt-4 text-muted">
+          Send a bill, a contract or a forwarded email, say yes once, and pick from what Pariti brings back. No
+          forms, no hold music, no haggling.
+        </p>
+        <div className="flex flex-wrap gap-2.5">
+          {["Read my bill", "Negotiate for me", "Pick my offer"].map((label, i) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setTab(i)}
+              className={`min-h-11 cursor-pointer rounded-full border-[1.5px] border-ink px-[18px] py-2.5 text-base transition ${
+                i === tab ? "bg-ink text-cream" : "bg-transparent text-ink hover:bg-ink/5"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="w-[380px] max-w-full flex-[0_1_380px] overflow-hidden rounded-[28px] border-[1.5px] border-line bg-wheat">
+        <div className="flex items-center gap-2.5 bg-ink px-5 py-3.5 text-cream">
+          <Logo size={26} inverted />
+          <span className="font-semibold">Pariti</span>
+          <span className="text-sm text-gold">on WhatsApp</span>
+        </div>
+        <div className="flex min-h-[360px] flex-col gap-2.5 p-5">
+          {CONVO[tab].map(([who, text], i) => (
+            <div
+              key={`${tab}-${i}`}
+              className={`max-w-[82%] rounded-[18px] px-4 py-3 text-base leading-[1.45] text-ink ${
+                who === "me" ? "self-end bg-sand" : "self-start bg-paper"
+              }`}
+            >
+              {text}
+            </div>
+          ))}
+          {tab === 2 && <Receipt after={optStay.price} label="Your receipt (illustrative)" />}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Receipt({ after, label }: { after: number; label: string }) {
+  return (
+    <div className="rounded-[18px] border-[1.5px] border-line bg-paper px-[18px] py-4">
+      <div className="text-sm text-muted">{label}</div>
+      <div className="mt-2 flex justify-between">
+        <span>Before</span>
+        <span>{ft(DEMO.before)} / month</span>
+      </div>
+      <div className="flex justify-between">
+        <span>After</span>
+        <span>{ft(after)} / month</span>
+      </div>
+      <div className="mt-2.5 font-serif text-[28px] font-medium leading-tight text-clay">
+        You save {ft(yearlySaving(DEMO.before, after))} a year
+      </div>
+    </div>
+  );
+}
+
+/* ---------- How it works: a WhatsApp chat you can step through ---------- */
+
+type Msg =
+  | { kind: "divider"; text: string }
+  | { kind: "me"; text: string; file?: boolean }
+  | { kind: "bot"; title?: string; body: string; cta?: string; act?: () => void };
+
+const STAGES = [
+  ["Send your contract", "A file, a photo or a forwarded email"],
+  ["Say yes", "Answer a few questions and give the go-ahead"],
+  ["We negotiate", "Calls to your provider and its rivals"],
+  ["Compare offers", "A page with price, data and contract length"],
+  ["You pick", "You choose, and nothing binds before that"],
+];
+const STAGE_OF_BEAT = [0, 1, 1, 2, 3, 4];
+const FIRST_BEAT_OF_STAGE = [0, 1, 3, 4, 5];
+
+function HowItWorks() {
+  const [beat, setBeat] = useState(0);
+  const [screen, setScreen] = useState<"chat" | "options">("chat");
+  const [pick, setPick] = useState(0);
+  const [picked, setPicked] = useState(false);
+
+  const chosen = OPTIONS[pick];
+  const bot: Msg[][] = [
+    [{ kind: "bot", body: "Hi, I am Pariti. I lower your bills by negotiating with your provider and its rivals.\n\nSend me a photo or PDF of a bill or contract, or forward it by email, to start." }],
+    [
+      { kind: "bot", body: "Got it. I read your bill." },
+      { kind: "bot", title: "Your contract summary", body: `- Plan: ${DEMO.plan}, ${DEMO.provider}\n- Price: ${ft(DEMO.before)} a month\n- Loyalty period: ended\n- You can leave: any time` },
+      { kind: "bot", body: `To find you, ${DEMO.provider} asks for your customer number. What must stay the same: your number, your data, anything else?` },
+    ],
+    [
+      { kind: "bot", body: `Thank you. ${DEMO.pooled} people on ${DEMO.provider} are out of loyalty in ${DEMO.month} too, so I will ask for all of you at once.` },
+      { kind: "bot", title: "What I can try", body: `1. Ask ${DEMO.provider} for a better price, same service.\n2. Ask ${DEMO.rivals.join(" and ")} for a better plan.\n\nI do nothing before your yes. Shall I go ahead?` },
+    ],
+    [{ kind: "bot", body: "Thank you. I am calling now. On every call I say that I am an AI acting for you and that a written record is made. I promise nothing.\n\nI will message you when I have results." }],
+    [
+      { kind: "divider", text: "Two days later" },
+      {
+        kind: "bot",
+        title: "Your options are ready",
+        body: `The calls are done:\n${OPTIONS.map((o) => `- ${o.short}: ${ft(o.price)} a month`).join("\n")}\n\nEvery call is on record. Open the page to compare pros and cons.`,
+        cta: "Open my options",
+        act: () => setScreen("options"),
+      },
+    ],
+    [
+      { kind: "bot", body: `Good choice. I will go back to ${chosen.short} to close it. Nothing binds until you confirm.` },
+      { kind: "bot", title: "Your receipt", body: `Before: ${ft(DEMO.before)} a month\nAfter: ${ft(chosen.price)} a month\nYou save ${ft(yearlySaving(DEMO.before, chosen.price))} a year` },
+    ],
   ];
-}
-
-const VERDICT: Record<string, { label: string; cls: string }> = {
-  fair: { label: "Fair", cls: "bg-emerald-400/10 text-emerald-300" },
-  high: { label: "High", cls: "bg-amber-400/10 text-amber-300" },
-  padding: { label: "Padding", cls: "bg-rose-400/10 text-rose-300" },
-  unclear: { label: "No reference", cls: "bg-white/5 text-zinc-400" },
-};
-
-const STATUS = {
-  draft: "Draft",
-  sent: "Waiting for reply",
-  replied: "Replied",
-};
-
-function wrap(ctx: CanvasRenderingContext2D, text: string, max: number) {
-  const out: string[] = [];
-  let line = "";
-  for (const word of text.split(" ")) {
-    const next = line ? `${line} ${word}` : word;
-    if (ctx.measureText(next).width > max && line) {
-      out.push(line);
-      line = word;
-    } else line = next;
+  const mine: (Msg | null)[] = [
+    { kind: "me", file: true, text: `Mobile bill, ${DEMO.provider}.pdf` },
+    { kind: "me", text: `${DEMO.customerNo}. Keep my number and data.` },
+    { kind: "me", text: "Yes, go ahead." },
+    null,
+    { kind: "me", text: `I pick: ${chosen.name}` },
+  ];
+  const msgs: Msg[] = [];
+  for (let i = 0; i <= beat; i++) {
+    msgs.push(...bot[i]);
+    if (i < beat && mine[i]) msgs.push(mine[i]!);
   }
-  if (line) out.push(line);
-  return out;
+  const drafts = [
+    `Mobile bill, ${DEMO.provider}.pdf`,
+    `${DEMO.customerNo}. Keep my number and data.`,
+    "Yes, go ahead.",
+    "",
+    picked ? `I pick: ${chosen.name}` : "",
+    "",
+  ];
+  const draft = drafts[beat];
+  const cur = STAGE_OF_BEAT[beat];
+
+  return (
+    <section id="how" className="mx-auto flex max-w-[1120px] scroll-mt-6 flex-wrap items-start gap-14 px-6 pb-20 pt-6">
+      <div className="min-w-0 flex-[1_1_400px]">
+        <h2 className={h2}>How Pariti works</h2>
+        <p className="mb-6 mt-3.5 text-muted">
+          Here is one contract, a mobile bill, start to finish. Tap the arrow to send each message and follow a real
+          WhatsApp chat, from the first photo to the new price.
+        </p>
+        <div className="flex flex-col gap-2.5">
+          {STAGES.map(([title, sub], i) => {
+            const on = i === cur;
+            return (
+              <button
+                key={title}
+                type="button"
+                onClick={() => {
+                  setBeat(FIRST_BEAT_OF_STAGE[i]);
+                  setScreen("chat");
+                  setPicked(i > 3);
+                }}
+                className={`flex min-h-11 cursor-pointer items-center gap-3.5 rounded-2xl border-[1.5px] px-4 py-3 text-left transition ${
+                  on ? "border-ink bg-ink text-cream" : "border-line bg-paper text-ink hover:border-ink/40"
+                }`}
+              >
+                <span
+                  className={`flex h-[34px] w-[34px] flex-none items-center justify-center rounded-full font-semibold ${
+                    i < cur ? "bg-gold text-ink" : on ? "bg-clay text-cream" : "bg-sand text-ink"
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <span className="flex flex-col">
+                  <span className="text-[17px] font-semibold">{title}</span>
+                  <span className={`text-sm ${on ? "text-mist" : "text-muted"}`}>{sub}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setBeat(0);
+            setScreen("chat");
+            setPick(0);
+            setPicked(false);
+          }}
+          className="mt-5 min-h-11 cursor-pointer rounded-full border-[1.5px] border-ink bg-transparent px-5 py-2.5 text-base font-semibold text-ink hover:bg-ink/5"
+        >
+          Start over
+        </button>
+      </div>
+
+      <div className="mx-auto flex h-[720px] w-[390px] max-w-full flex-none flex-col overflow-hidden rounded-[48px] border-[10px] border-ink-deep bg-[#EFE7D6] sm:mx-0 sm:h-[800px]">
+        <div className="flex flex-none items-center gap-3 bg-ink px-4 py-3.5 text-cream">
+          <Logo size={38} inverted />
+          <div className="flex flex-col">
+            <span className="text-[17px] font-semibold">Pariti</span>
+            <span className="text-[13px] text-gold">Business account</span>
+          </div>
+        </div>
+
+        {screen === "chat" ? (
+          <>
+            <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto">
+              <div className="flex flex-col gap-2 px-3 py-4">
+                {msgs.map((m, i) => (
+                  <Bubble key={i} m={m} />
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-none flex-col gap-2 px-3 pb-3.5 pt-2">
+              {beat === 3 && (
+                <button
+                  type="button"
+                  onClick={() => setBeat(4)}
+                  className="min-h-11 cursor-pointer rounded-xl border-[1.5px] border-dashed border-ink bg-transparent text-sm text-ink"
+                >
+                  Demo: skip ahead 2 days
+                </button>
+              )}
+              <div className="flex items-center gap-2">
+                <div
+                  className={`min-w-0 flex-1 truncate rounded-full bg-paper px-[18px] py-3 text-[15px] ${
+                    draft ? "text-ink" : "text-faint"
+                  }`}
+                >
+                  {draft || "Type a message"}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Send message"
+                  onClick={() => draft && setBeat(beat + 1)}
+                  className={`flex h-[46px] w-[46px] flex-none items-center justify-center rounded-full border-0 ${
+                    draft ? "cursor-pointer bg-ink" : "bg-[#CFC6B3]"
+                  } ${draft ? "animate-pulse" : ""}`}
+                >
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#FAF5EC" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M10 16V4" />
+                    <path d="M4.5 9.5L10 4l5.5 5.5" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-none items-center gap-2.5 border-b border-line bg-paper px-3.5 py-2.5">
+              <button
+                type="button"
+                aria-label="Back to WhatsApp"
+                onClick={() => setScreen("chat")}
+                className="h-11 w-11 cursor-pointer rounded-full border-0 bg-sand text-xl text-ink"
+              >
+                ←
+              </button>
+              <span className="text-[15px] text-muted">pariti.co/options (opens in the browser)</span>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto bg-cream px-3.5 pb-6 pt-[18px]">
+              <div className="font-serif text-[30px] leading-[1.1]">Your options</div>
+              <div className="text-[15px] text-muted">
+                Same service, three ways to pay less. Picking one opens WhatsApp with your choice ready to send.
+              </div>
+              {OPTIONS.map((o, i) => (
+                <div key={o.name} className="rounded-[18px] border-[1.5px] border-line bg-paper p-4">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[17px] font-semibold">{o.name}</span>
+                    <span className="rounded-full bg-sand px-2.5 py-[3px] text-[13px] font-semibold">{o.tag}</span>
+                  </div>
+                  <div className="mt-1.5 font-serif text-[34px] leading-none text-clay">
+                    {ft(o.price)}
+                    <span className="font-sans text-[15px] text-muted"> a month</span>
+                  </div>
+                  <div className="mt-2.5 text-sm text-muted">Pros</div>
+                  <div className="whitespace-pre-line text-[15px]">{o.pros}</div>
+                  <div className="mt-2 text-sm text-muted">Cons</div>
+                  <div className="whitespace-pre-line text-[15px]">{o.cons}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPick(i);
+                      setPicked(true);
+                      setScreen("chat");
+                    }}
+                    className="mt-3.5 min-h-[46px] w-full cursor-pointer rounded-full border-0 bg-ink text-[17px] font-semibold text-cream"
+                  >
+                    Pick this one
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }
 
-// The picture people post: one number, one line, one score.
-async function cardImage(
-  title: string,
-  label: string,
-  amount: string,
-  headline: string,
-  stat: [string, string],
-): Promise<Blob> {
-  const c = document.createElement("canvas");
-  c.width = 1080;
-  c.height = 1350;
-  const g = c.getContext("2d")!;
-  const font = getComputedStyle(document.body).fontFamily;
-  g.fillStyle = "#09090b";
-  g.fillRect(0, 0, c.width, c.height);
-  const glow = g.createRadialGradient(900, 150, 0, 900, 150, 800);
-  glow.addColorStop(0, "rgba(190,242,100,0.22)");
-  glow.addColorStop(1, "rgba(190,242,100,0)");
-  g.fillStyle = glow;
-  g.fillRect(0, 0, c.width, c.height);
-  g.fillStyle = "#a1a1aa";
-  g.font = `40px ${font}`;
-  g.fillText(title, 90, 170);
-  g.font = `600 34px ${font}`;
-  g.fillText(label, 90, 330);
-  g.fillStyle = "#bef264";
-  g.font = `600 150px ${font}`;
-  while (g.measureText(amount).width > 900)
-    g.font = `600 ${parseInt(g.font.split(" ")[1]) - 8}px ${font}`;
-  g.fillText(amount, 84, 490);
-  g.fillStyle = "#fafafa";
-  g.font = `56px ${font}`;
-  wrap(g, headline, 900)
-    .slice(0, 5)
-    .forEach((l, i) => g.fillText(l, 90, 640 + i * 76));
-  g.fillStyle = "#a1a1aa";
-  g.font = `40px ${font}`;
-  g.fillText(stat[0], 90, 1130);
-  g.fillStyle = "#fafafa";
-  g.font = `600 96px ${font}`;
-  g.fillText(stat[1], 90, 1235);
-  g.textAlign = "right";
-  g.font = `600 56px ${font}`;
-  g.fillText("pariti", 990, 1235);
-  return new Promise((ok) => c.toBlob((b) => ok(b!), "image/png"));
+function Bubble({ m }: { m: Msg }) {
+  if (m.kind === "divider")
+    return <div className="self-center rounded-full bg-line px-3 py-1 text-[13px] text-muted">{m.text}</div>;
+  if (m.kind === "me")
+    return (
+      <div className="flex max-w-[82%] items-center gap-2.5 self-end rounded-[14px] bg-bubble px-3.5 py-2.5 text-base">
+        {m.file && (
+          <div className="flex h-[42px] w-9 flex-none items-center justify-center rounded-md bg-clay text-xs font-semibold text-cream">
+            PDF
+          </div>
+        )}
+        <span>{m.text}</span>
+      </div>
+    );
+  return (
+    <div className="max-w-[88%] self-start overflow-hidden rounded-[14px] border border-line bg-paper text-base">
+      <div className="px-3.5 py-2.5">
+        {m.title && <div className="mb-0.5 font-semibold">{m.title}</div>}
+        <div className="whitespace-pre-line">{m.body}</div>
+      </div>
+      {m.cta && (
+        <button
+          type="button"
+          onClick={m.act}
+          className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 border-0 border-t border-line bg-paper text-base font-semibold text-link"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#0B5E78" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 2h5v5" />
+            <path d="M14 2L7 9" />
+            <path d="M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5" />
+          </svg>
+          {m.cta}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ---------- The pool, trust, closing call to action ---------- */
+
+function Pool() {
+  return (
+    <section className="mx-auto max-w-[1120px] px-6 pb-20">
+      <div className="flex flex-wrap items-center gap-10 rounded-[28px] bg-sand p-8 sm:p-12">
+        <div className="min-w-0 flex-[1_1_360px]">
+          <h2 className={h2}>More of us, lower prices.</h2>
+          <p className="mt-4 text-lg">
+            Providers worry about customers who might leave together. Pariti pools everyone on the same provider who
+            renews in the same month into one ask. Every outcome is recorded, so the next ask, and the next person,
+            starts from a better price.
+          </p>
+        </div>
+        <div className="min-w-0 flex-[1_1_320px] rounded-[22px] border-[1.5px] border-line bg-paper p-7">
+          <div className="text-sm text-muted">This month (illustrative)</div>
+          <div className="mt-2 font-serif text-[56px] leading-none text-clay">{DEMO.pooled} people</div>
+          <div className="mt-2.5">
+            on {DEMO.provider} are out of loyalty in {DEMO.month}. One pooled ask.
+          </div>
+          <div className="mt-4 text-sm text-muted">Best offer won so far: {ft(bestWon)} a month</div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const TRUST: [string, ReactNode][] = [
+  ["Nothing before your yes", "Pariti does nothing before your yes, and you choose the final option yourself."],
+  [
+    "Every call on record",
+    "On each call Pariti says it is an AI, who it acts for, and that a written record is made. You get the transcript.",
+  ],
+  ["Honest pricing", "A flat monthly fee. If you switch, any commission is disclosed up front."],
+];
+
+function Trust() {
+  return (
+    <section id="trust" className="scroll-mt-6 bg-ink text-cream">
+      <div className="mx-auto max-w-[1120px] px-6 py-20">
+        <h2 className={`${h2} mb-9`}>You stay in charge.</h2>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-9">
+          {TRUST.map(([title, body]) => (
+            <div key={title}>
+              <div className="text-xl font-semibold text-gold">{title}</div>
+              <p className="mt-2 text-base text-mist">{body}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Closing() {
+  return (
+    <section className="mx-auto max-w-[1120px] px-6 py-[88px] text-center">
+      <h2 className="m-0 font-serif text-[40px] font-medium leading-[1.05] sm:text-[56px]">Ask Pariti before you sign or renew.</h2>
+      <p className="mb-8 mt-4 text-muted">Send any bill or contract. Pariti tells you what it really costs and gets you a better deal.</p>
+      <a href={waHref()} target="_blank" rel="noopener" className={`${pill} px-9 py-4 text-xl`}>
+        Start on WhatsApp
+      </a>
+      <p className="mt-16 text-sm text-muted">
+        Pariti · Bills, subscriptions and contracts ·{" "}
+        <a href="/privacy" className="text-ink underline-offset-4 hover:text-rust hover:underline">
+          Privacy
+        </a>
+      </p>
+    </section>
+  );
 }
 
 export default function Home() {
-  const [files, setFiles] = useState<File[]>([]);
-  const [text, setText] = useState("");
-  const [place, setPlace] = useState("");
-  const [phase, setPhase] = useState<"idle" | "working" | "done">("idle");
-  const [feed, setFeed] = useState<Feed[]>([]);
-  const [error, setError] = useState("");
-  const [extraction, setExtraction] = useState<Extraction | null>(null);
-  const [audit, setAudit] = useState<Audit | null>(null);
-  const [lanes, setLanes] = useState<Lane[]>([]);
-  const [isExample, setIsExample] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [note, setNote] = useState("");
-  const picker = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const ex = new URLSearchParams(window.location.search).get("example");
-    if (ex != null) return showExample(ex === "quote");
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem(KEY) ?? "null",
-      ) as Saved | null;
-      if (saved) {
-        setExtraction(saved.extraction);
-        setAudit(saved.audit);
-        setLanes(saved.lanes.map((l) => ({ ...l, busy: false })));
-        setPhase("done");
-      }
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    if (extraction && audit && !isExample)
-      localStorage.setItem(KEY, JSON.stringify({ extraction, audit, lanes }));
-  }, [extraction, audit, lanes, isExample]);
-
-  const fmt = (n: number) => {
-    try {
-      return new Intl.NumberFormat("en", {
-        style: "currency",
-        currency: extraction?.currency ?? "EUR",
-        maximumFractionDigits: 0,
-      }).format(n);
-    } catch {
-      return `${Math.round(n).toLocaleString("en")} ${extraction?.currency ?? ""}`;
-    }
-  };
-
-  function showExample(quote = false) {
-    const [x, a] = quote
-      ? [quoteExtraction, quoteAudit]
-      : [exampleExtraction, exampleAudit];
-    setIsExample(true);
-    setExtraction(x);
-    setAudit(a);
-    setLanes(buildLanes(x, a));
-    setError("");
-    setPhase("done");
-    window.scrollTo(0, 0);
-  }
-
-  async function run() {
-    setPhase("working");
-    setIsExample(false);
-    setFeed([]);
-    setError("");
-    setExtraction(null);
-    setAudit(null);
-    const form = new FormData();
-    files.forEach((f) => form.append("files", f));
-    form.append("text", text);
-    form.append("place", place);
-    let x: Extraction | null = null;
-    try {
-      const res = await fetch("/api/audit", { method: "POST", body: form });
-      const reader = res.body!.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const parts = buf.split("\n");
-        buf = parts.pop() ?? "";
-        for (const p of parts) {
-          if (!p) continue;
-          const e = JSON.parse(p) as StreamEvent;
-          if (e.t === "step")
-            setFeed((f) => [...f, { kind: "step", text: e.label }]);
-          if (e.t === "search")
-            setFeed((f) => [...f, { kind: "search", text: e.query }]);
-          if (e.t === "note")
-            setFeed((f) => {
-              const last = f[f.length - 1];
-              return last?.kind === "note"
-                ? [
-                    ...f.slice(0, -1),
-                    { kind: "note", text: last.text + e.text },
-                  ]
-                : [...f, { kind: "note", text: e.text }];
-            });
-          if (e.t === "extraction") {
-            x = e.data;
-            setExtraction(e.data);
-          }
-          if (e.t === "audit" && x) {
-            setAudit(e.data);
-            setLanes(buildLanes(x, e.data));
-            setPhase("done");
-            window.scrollTo(0, 0);
-          }
-          if (e.t === "error") {
-            setError(e.message);
-            setPhase("idle");
-          }
-        }
-      }
-    } catch {
-      setError("Connection lost. Try again.");
-      setPhase("idle");
-    }
-  }
-
-  function reset() {
-    localStorage.removeItem(KEY);
-    setFiles([]);
-    setText("");
-    setExtraction(null);
-    setAudit(null);
-    setLanes([]);
-    setFeed([]);
-    setIsExample(false);
-    setPhase("idle");
-  }
-
-  const patch = (id: string, p: Partial<Lane>) =>
-    setLanes((ls) => ls.map((l) => (l.id === id ? { ...l, ...p } : l)));
-
-  async function approve(l: Lane) {
-    await navigator.clipboard
-      .writeText(`${l.subject}\n\n${l.body}`)
-      .catch(() => {});
-    if (l.email && !isExample)
-      window.location.href = `mailto:${l.email}?subject=${encodeURIComponent(l.subject)}&body=${encodeURIComponent(l.body)}`;
-    patch(l.id, { status: "sent" });
-  }
-
-  const offers = lanes.filter((l) => l.review?.offerTotal != null);
-  const best = offers.length
-    ? offers.reduce((a, b) =>
-        a.review!.offerTotal! <= b.review!.offerTotal! ? a : b,
-      )
-    : null;
-
-  async function review(l: Lane) {
-    patch(l.id, { busy: true });
-    setError("");
-    const others = offers
-      .filter((o) => o.id !== l.id)
-      .map((o) => o.review!.offerTotal!);
-    try {
-      const res = await fetch("/api/reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          extraction,
-          vendor: l.name,
-          sent: l.body,
-          reply: l.reply,
-          bestOffer: others.length ? Math.min(...others) : null,
-          isCurrentVendor: l.isCurrent,
-          flags: l.isCurrent ? audit?.termFlags : [],
-          previous: l.review?.terms ?? [],
-        }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      const r = data as ReplyReview;
-      patch(l.id, {
-        busy: false,
-        status: "replied",
-        review: r,
-        subject: r.nextMessage.subject,
-        body: r.nextMessage.body,
-        reply: "",
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not read the reply.");
-      patch(l.id, { busy: false });
-    }
-  }
-
-  const m = extraction && audit ? money(extraction, audit) : null;
-  const isContract = extraction?.docType === "contract";
-  // What the voice agent is told about the checked document. Amounts come from code.
-  const talkContext =
-    extraction && audit
-      ? [
-          `${extraction.title} from ${extraction.vendor.name}. ${extraction.summary}`,
-          audit.headline,
-          ...audit.termFlags.map((f, i) => {
-            const v = termValue(f);
-            return `${i + 1}. ${f.label}. Risk: ${f.risk} Ask: ${f.ask}${f.fallback ? ` Settle for: ${f.fallback}` : ""}${v ? ` Worth ${Math.round(v)} ${extraction.currency}${f.certain ? "" : " at risk"}.` : ""}`;
-          }),
-        ].join("\n")
-      : "";
-  const w = audit
-    ? won(audit, lanes.find((l) => l.isCurrent)?.review ?? null)
-    : { saved: 0, protected: 0, agreed: 0 };
-  const heroAmount = m ? (m.stake > 0 || !isContract ? m.stake : m.atRisk) : 0;
-  const heroLabel = !m
-    ? ""
-    : isContract
-      ? m.stake > 0
-        ? "This contract costs you about"
-        : m.atRisk > 0
-          ? "This contract puts at risk"
-          : "We found nothing to change"
-      : m.stake > 0
-        ? "You are overpaying about"
-        : "We found no overcharge";
-
-  async function share() {
-    if (!m || !extraction || !audit) return;
-    const stat: [string, string] = isContract
-      ? ["Clauses to change", String(audit.termFlags.length)]
-      : ["Rip-off score", `${m.score}/100`];
-    const label = isContract
-      ? "SMALL PRINT IN MY CONTRACT"
-      : m.stake > 0
-        ? "I WAS ABOUT TO OVERPAY"
-        : "NO OVERCHARGE FOUND";
-    const blob = await cardImage(
-      extraction.title,
-      label,
-      fmt(heroAmount),
-      audit.headline,
-      stat,
-    );
-    const file = new File([blob], "pariti.png", { type: "image/png" });
-    const textLine = isContract
-      ? `Pariti found ${audit.termFlags.length} clauses to change in my ${extraction.title.toLowerCase()} before I signed. Check yours: ${window.location.origin}`
-      : `My ${extraction.title.toLowerCase()} scored ${m.score}/100 on the rip-off meter. Check yours: ${window.location.origin}`;
-    if (navigator.canShare?.({ files: [file] })) {
-      await navigator.share({ files: [file], text: textLine }).catch(() => {});
-      return;
-    }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "pariti.png";
-    a.click();
-    await navigator.clipboard.writeText(textLine).catch(() => {});
-    setNote("Image saved, caption copied");
-    setTimeout(() => setNote(""), 2500);
-  }
-
-  const addFiles = (list: FileList | null) =>
-    list && setFiles((f) => [...f, ...Array.from(list)]);
-  const ready = files.length > 0 || text.trim().length > 0;
-  const field =
-    "w-full rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm outline-none transition placeholder:text-zinc-600 focus:border-white/30";
-
   return (
-    <div className="relative overflow-hidden">
-      <div className="pointer-events-none absolute -top-64 left-1/2 h-[560px] w-[900px] -translate-x-1/2 rounded-full bg-lime-300/10 blur-3xl" />
-      <main className="relative mx-auto w-full max-w-3xl px-5 pb-24 pt-8 sm:pt-10">
-        <header className="mb-12 flex items-center justify-between sm:mb-16">
-          <button
-            onClick={reset}
-            className="text-lg font-semibold tracking-tight"
-          >
-            pariti
-          </button>
-          {phase === "done" ? (
-            <button
-              onClick={reset}
-              className="rounded-full border border-white/15 px-4 py-1.5 text-sm hover:border-white/40"
-            >
-              New document
-            </button>
-          ) : (
-            <span className="text-sm text-zinc-500">Free audit</span>
-          )}
-        </header>
-
-        {phase === "idle" && (
-          <>
-            <section>
-              <h1 className="text-[3.4rem] font-semibold leading-[0.95] tracking-tighter sm:text-8xl">
-                I want to
-                <br />
-                <span className="text-lime-300">negotiate.</span>
-              </h1>
-              <p className="mt-6 max-w-xl text-lg leading-relaxed text-zinc-400">
-                Drop a contract before you sign it, or a quote before you pay
-                it. See what it really costs you in about a minute, then let the
-                agent negotiate it down. Nothing is sent without your OK.
-              </p>
-
-              <div
-                onClick={() => picker.current?.click()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  addFiles(e.dataTransfer.files);
-                }}
-                className={`mt-10 cursor-pointer rounded-3xl border border-dashed p-10 text-center transition sm:p-14 ${
-                  dragging
-                    ? "border-lime-300 bg-lime-300/10"
-                    : "border-white/20 bg-white/[0.02] hover:border-white/40"
-                }`}
-              >
-                <input
-                  ref={picker}
-                  type="file"
-                  multiple
-                  accept="application/pdf,image/*,.txt"
-                  className="hidden"
-                  onChange={(e) => addFiles(e.target.files)}
-                />
-                {files.length === 0 ? (
-                  <>
-                    <p className="text-xl font-medium">
-                      Drop your document here
-                    </p>
-                    <p className="mt-2 text-sm text-zinc-500">
-                      PDF or a photo from your phone. Or click to choose.
-                    </p>
-                  </>
-                ) : (
-                  <ul className="space-y-2 text-left text-sm">
-                    {files.map((f, i) => (
-                      <li
-                        key={i}
-                        className="flex justify-between rounded-lg bg-white/5 px-3 py-2"
-                      >
-                        <span className="truncate">{f.name}</span>
-                        <button
-                          className="ml-4 text-zinc-500 hover:text-white"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFiles((fs) => fs.filter((_, j) => j !== i));
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_14rem]">
-                <input
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder="Or paste the text"
-                  className={field}
-                />
-                <input
-                  value={place}
-                  onChange={(e) => setPlace(e.target.value)}
-                  placeholder="Your city"
-                  className={field}
-                />
-              </div>
-
-              <button
-                disabled={!ready}
-                onClick={run}
-                className="mt-4 w-full rounded-2xl bg-lime-300 px-6 py-4 text-lg font-semibold text-black transition hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-30"
-              >
-                Check my document
-              </button>
-              {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
-            </section>
-
-            <section className="mt-20">
-              <ol className="grid gap-8 sm:grid-cols-3">
-                {[
-                  [
-                    "1",
-                    "You drop it",
-                    "A lease, a job offer, a quote, a bill. A phone photo is fine.",
-                  ],
-                  [
-                    "2",
-                    "We price every clause",
-                    "What each one costs you, added up in code, with a fairer wording.",
-                  ],
-                  [
-                    "3",
-                    "The agent negotiates",
-                    "It writes each round and reads the replies. You approve every message.",
-                  ],
-                ].map(([n, t, d]) => (
-                  <li key={n}>
-                    <span className="text-sm text-lime-300">{n}</span>
-                    <p className="mt-1 font-medium">{t}</p>
-                    <p className="mt-1 text-sm leading-relaxed text-zinc-500">
-                      {d}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            </section>
-
-            <section className="mt-16 rounded-3xl border border-white/10 bg-white/[0.02] p-6 sm:p-8">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-zinc-500">
-                  Example · flat rental contract
-                </p>
-                <span className="rounded-full bg-white/5 px-2.5 py-0.5 text-xs text-zinc-400">
-                  Made-up numbers
-                </span>
-              </div>
-              <div className="mt-5 grid grid-cols-3 gap-4">
-                {[
-                  [
-                    "Clauses to change",
-                    String(exampleAudit.termFlags.length),
-                    "text-zinc-300",
-                  ],
-                  ["At risk", exFmt(EX.atRisk), "text-white"],
-                  ["Extra cost", exFmt(EX.stake), "text-lime-300"],
-                ].map(([k, v, c]) => (
-                  <div key={k}>
-                    <p className="text-xs uppercase tracking-widest text-zinc-500">
-                      {k}
-                    </p>
-                    <p
-                      className={`mt-1 text-lg font-semibold tabular-nums sm:text-2xl ${c}`}
-                    >
-                      {v}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-6 flex gap-5 text-sm">
-                <button
-                  onClick={() => showExample()}
-                  className="text-lime-300 underline-offset-4 hover:underline"
-                >
-                  See the full example
-                </button>
-                <button
-                  onClick={() => showExample(true)}
-                  className="text-zinc-500 underline-offset-4 hover:underline"
-                >
-                  Or a quote example
-                </button>
-              </div>
-            </section>
-          </>
-        )}
-
-        {phase === "working" && (
-          <section>
-            <p className="text-sm text-lime-300">Working</p>
-            <h1 className="mt-2 text-4xl font-semibold tracking-tight">
-              {extraction ? extraction.title : "Reading your document"}
-            </h1>
-            {extraction && (
-              <p className="mt-3 text-zinc-400">{extraction.summary}</p>
-            )}
-            <ol className="mt-10 space-y-4">
-              {feed.map((f, i) => {
-                const current =
-                  i === feed.findLastIndex((x) => x.kind === "step");
-                return f.kind === "step" ? (
-                  <li
-                    key={i}
-                    className="flex items-center gap-3 text-lg font-medium"
-                  >
-                    <span
-                      className={`h-2.5 w-2.5 rounded-full ${current ? "animate-pulse bg-lime-300" : "bg-lime-300/30"}`}
-                    />
-                    <span className={current ? "" : "text-zinc-500"}>
-                      {f.text}
-                    </span>
-                  </li>
-                ) : f.kind === "search" ? (
-                  <li key={i} className="ml-6">
-                    <span className="inline-block rounded-full bg-white/5 px-3 py-1 text-sm text-zinc-300">
-                      {f.text}
-                    </span>
-                  </li>
-                ) : (
-                  <li
-                    key={i}
-                    className="ml-6 line-clamp-3 whitespace-pre-wrap text-sm leading-relaxed text-zinc-500"
-                  >
-                    {f.text}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        )}
-
-        {phase === "done" && extraction && audit && m && (
-          <div className="space-y-16">
-            <section className="relative overflow-hidden rounded-[2rem] border border-white/10 bg-zinc-900/70 p-7 sm:p-10">
-              <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-lime-300/15 blur-3xl" />
-              <div className="relative">
-                <div className="flex items-center justify-between gap-4">
-                  <p className="truncate text-sm text-zinc-400">
-                    {extraction.title} · {extraction.vendor.name}
-                  </p>
-                  {isExample && (
-                    <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-0.5 text-xs">
-                      Example
-                    </span>
-                  )}
-                </div>
-                <p className="mt-8 text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                  {heroLabel}
-                </p>
-                <p className="mt-2 text-6xl font-semibold tracking-tighter text-lime-300 sm:text-8xl">
-                  {fmt(heroAmount)}
-                </p>
-                <p className="mt-6 max-w-xl text-2xl leading-snug">
-                  {audit.headline}
-                </p>
-
-                {isContract ? (
-                  <dl className="mt-8 grid grid-cols-3 gap-4 text-sm">
-                    <div>
-                      <dt className="text-zinc-500">Clauses to change</dt>
-                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                        {audit.termFlags.length}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-zinc-500">
-                        At risk if things go wrong
-                      </dt>
-                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                        {fmt(m.atRisk)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-zinc-500">Term</dt>
-                      <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                        {extraction.termMonths
-                          ? `${extraction.termMonths} months`
-                          : "Open-ended"}
-                      </dd>
-                    </div>
-                  </dl>
-                ) : (
-                  <div className="mt-8 flex items-center gap-6">
-                    <svg
-                      viewBox="0 0 36 36"
-                      className="h-20 w-20 shrink-0 -rotate-90"
-                    >
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r="15.9"
-                        fill="none"
-                        stroke="rgba(255,255,255,0.08)"
-                        strokeWidth="3"
-                      />
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r="15.9"
-                        fill="none"
-                        stroke="#bef264"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeDasharray={`${m.score} 100`}
-                      />
-                    </svg>
-                    <dl className="grid flex-1 grid-cols-3 gap-4 text-sm">
-                      <div>
-                        <dt className="text-zinc-500">Rip-off score</dt>
-                        <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                          {m.score}/100
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-zinc-500">Quoted</dt>
-                        <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                          {fmt(m.total)}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-zinc-500">Fair price</dt>
-                        <dd className="mt-0.5 text-xl font-semibold tabular-nums">
-                          {fmt(m.fairTotal)}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                )}
-
-                <div className="mt-8 flex flex-wrap items-center gap-3">
-                  <a
-                    href="#deal"
-                    className="rounded-full bg-lime-300 px-6 py-3 font-semibold text-black hover:bg-lime-200"
-                  >
-                    {isContract ? "Negotiate it" : "Get a better deal"}
-                  </a>
-                  <button
-                    onClick={share}
-                    className="rounded-full border border-white/15 px-6 py-3 hover:border-white/40"
-                  >
-                    Share my score
-                  </button>
-                  {note && (
-                    <span className="text-sm text-zinc-400">{note}</span>
-                  )}
-                </div>
-                {isContract ? null : Math.abs(m.arithmeticGap) >= 1 ? (
-                  <p className="mt-6 text-sm text-amber-300">
-                    Sum check failed: the {extraction.lines.length} lines add up
-                    to {fmt(m.linesSum)}, but the total says {fmt(m.total)}, a
-                    gap of {fmt(Math.abs(m.arithmeticGap))}. Ask what it is.
-                  </p>
-                ) : (
-                  <p className="mt-6 text-sm text-zinc-500">
-                    <span className="text-emerald-400">✓</span> Sum check: the{" "}
-                    {extraction.lines.length} lines add up to {fmt(m.linesSum)}
-                    {extraction.statedTotal == null
-                      ? " (no total was printed)."
-                      : ", matching the printed total."}
-                  </p>
-                )}
-              </div>
-            </section>
-
-            {audit.termFlags.length > 0 && (
-              <section>
-                <h2 className="text-2xl font-semibold tracking-tight">
-                  {isContract ? "Clause by clause" : "Terms to change"}
-                </h2>
-                <ul className="mt-5 space-y-3">
-                  {audit.termFlags.map((t, i) => {
-                    const v = termValue(t);
-                    const o = lanes
-                      .find((l) => l.isCurrent)
-                      ?.review?.terms.find((x) => x.index === i)?.outcome;
-                    return (
-                      <li
-                        key={i}
-                        className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 text-sm"
-                      >
-                        <div className="flex items-start justify-between gap-4">
-                          <p className="text-base font-medium">{t.label}</p>
-                          <div className="shrink-0 text-right">
-                            {v > 0 && (
-                              <p className="font-semibold tabular-nums text-rose-300">
-                                {fmt(v)}
-                              </p>
-                            )}
-                            {v > 0 && (
-                              <p className="text-xs text-zinc-500">
-                                {t.certain ? "extra cost" : "at risk"}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        {t.quote && (
-                          <p className="mt-2 border-l-2 border-white/15 pl-3 italic text-zinc-400">
-                            {t.quote}
-                          </p>
-                        )}
-                        <p className="mt-3 text-zinc-400">{t.risk}</p>
-                        <p className="mt-3">
-                          <span className="text-lime-300">Ask:</span> {t.ask}
-                        </p>
-                        {t.wording && (
-                          <p className="mt-2 rounded-lg bg-lime-300/[0.06] px-3 py-2 text-zinc-200">
-                            {t.wording}
-                          </p>
-                        )}
-                        {t.fallback && (
-                          <p className="mt-2 text-zinc-500">
-                            Settle for: {t.fallback}
-                          </p>
-                        )}
-                        {t.now && (
-                          <p className="mt-3 text-xs tabular-nums text-zinc-600">
-                            {fmt(t.now.amount)} × {t.now.times} now,{" "}
-                            {fmt(t.asked?.amount ?? 0)} ×{" "}
-                            {t.asked?.times ?? t.now.times} asked
-                          </p>
-                        )}
-                        {o && o !== "unanswered" && (
-                          <span
-                            className={`mt-3 inline-block rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                              o === "refused"
-                                ? "bg-rose-400/10 text-rose-300"
-                                : "bg-lime-300/10 text-lime-300"
-                            }`}
-                          >
-                            {o === "accepted"
-                              ? "Agreed"
-                              : o === "partly"
-                                ? "Partly agreed"
-                                : "Refused"}
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            )}
-
-            {extraction.lines.length > 0 && (
-              <section>
-                <h2 className="text-2xl font-semibold tracking-tight">
-                  {isContract ? "What you pay" : "Line by line"}
-                </h2>
-                <ul className="mt-5 divide-y divide-white/10">
-                  {extraction.lines.map((l, i) => {
-                    const v = audit.lines.find((a) => a.index === i);
-                    const tag = VERDICT[v?.verdict ?? "unclear"];
-                    const over =
-                      v && v.verdict !== "fair" && v.fairHigh != null
-                        ? Math.max(0, l.total - v.fairHigh)
-                        : 0;
-                    return (
-                      <li key={i} className="py-4">
-                        <div className="flex items-start justify-between gap-4">
-                          <p className="font-medium">{l.description}</p>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <p>{fmt(l.total)}</p>
-                            {over > 0 && (
-                              <p className="text-sm text-rose-300">
-                                +{fmt(over)}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-400">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tag.cls}`}
-                          >
-                            {tag.label}
-                          </span>
-                          {v?.reason && <span>{v.reason}</span>}
-                          {v?.source && (
-                            <a
-                              href={v.source}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="underline underline-offset-2"
-                            >
-                              source
-                            </a>
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            )}
-
-            <section id="deal" className="scroll-mt-8">
-              <h2 className="text-2xl font-semibold tracking-tight">
-                {isContract ? "Negotiate it" : "Get a better deal"}
-              </h2>
-              <p className="mt-2 text-zinc-400">
-                Read each message, change what you like, then approve. It opens
-                in your own email, so they answer you directly. Paste the reply
-                and the agent writes the next round.
-              </p>
-
-              <div className="mt-6 grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-white/10 bg-white/10">
-                {(isContract
-                  ? [
-                      ["On the table", fmt(m.stake + m.atRisk), ""],
-                      [
-                        "Won so far",
-                        w.agreed ? fmt(w.saved + w.protected) : "Nothing yet",
-                        w.agreed ? "text-lime-300" : "text-zinc-500",
-                      ],
-                      [
-                        "Clauses agreed",
-                        `${w.agreed} of ${audit.termFlags.length}`,
-                        w.agreed ? "text-lime-300" : "text-zinc-500",
-                      ],
-                    ]
-                  : [
-                      ["Quoted", fmt(m.total), ""],
-                      [
-                        "Best offer",
-                        best ? fmt(best.review!.offerTotal!) : "None yet",
-                        best ? "text-lime-300" : "text-zinc-500",
-                      ],
-                      [
-                        "You save",
-                        best
-                          ? fmt(Math.max(0, m.total - best.review!.offerTotal!))
-                          : "–",
-                        best ? "text-lime-300" : "text-zinc-500",
-                      ],
-                    ]
-                ).map(([k, v, c]) => (
-                  <div key={k} className="bg-zinc-950 p-4 sm:p-5">
-                    <p className="text-xs uppercase tracking-widest text-zinc-500">
-                      {k}
-                    </p>
-                    <p
-                      className={`mt-1 text-lg font-semibold tabular-nums sm:text-2xl ${c}`}
-                    >
-                      {v}
-                    </p>
-                  </div>
-                ))}
-              </div>
-
-              <ul className="mt-5 space-y-3">
-                {lanes.map((l) => (
-                  <li
-                    key={l.id}
-                    className="rounded-2xl border border-white/10 bg-white/[0.02]"
-                  >
-                    <button
-                      onClick={() => patch(l.id, { open: !l.open })}
-                      className="flex w-full items-center justify-between gap-4 p-5 text-left"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">
-                          {l.name}
-                          {best?.id === l.id && (
-                            <span className="ml-2 rounded-full bg-lime-300 px-2 py-0.5 text-xs font-semibold text-black">
-                              Best
-                            </span>
-                          )}
-                        </p>
-                        <p className="truncate text-sm text-zinc-500">
-                          {l.why}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        {l.review?.offerTotal != null && (
-                          <p className="font-semibold tabular-nums">
-                            {fmt(l.review.offerTotal)}
-                          </p>
-                        )}
-                        <p
-                          className={`text-xs ${l.status === "sent" ? "text-amber-300" : l.status === "replied" ? "text-lime-300" : "text-zinc-500"}`}
-                        >
-                          {STATUS[l.status]}
-                        </p>
-                      </div>
-                    </button>
-
-                    {l.open && (
-                      <div className="border-t border-white/10 p-5">
-                        {(l.url || l.phone) && (
-                          <p className="mb-4 text-sm text-zinc-500">
-                            {l.url && (
-                              <a
-                                href={l.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="underline underline-offset-2"
-                              >
-                                Website
-                              </a>
-                            )}
-                            {l.url && l.phone && " · "}
-                            {l.phone}
-                          </p>
-                        )}
-                        {l.review && (
-                          <div className="mb-4 rounded-xl bg-white/5 p-4 text-sm">
-                            <p>{l.review.summary}</p>
-                            <p className="mt-2 text-zinc-400">
-                              <span className="font-medium capitalize text-white">
-                                {l.review.recommendation}.
-                              </span>{" "}
-                              {l.review.reasoning}
-                            </p>
-                          </div>
-                        )}
-                        <textarea
-                          value={l.body}
-                          onChange={(e) =>
-                            patch(l.id, { body: e.target.value })
-                          }
-                          rows={8}
-                          className={field}
-                        />
-                        <button
-                          onClick={() => approve(l)}
-                          className="mt-3 rounded-full bg-lime-300 px-5 py-2.5 text-sm font-semibold text-black hover:bg-lime-200"
-                        >
-                          {l.email && !isExample
-                            ? "Approve and open email"
-                            : "Approve and copy"}
-                        </button>
-                        <button
-                          onClick={() => {
-                            window.open(
-                              `https://wa.me/${(l.phone ?? "").replace(/\D/g, "")}?text=${encodeURIComponent(l.body)}`,
-                              "_blank",
-                            );
-                            patch(l.id, { status: "sent" });
-                          }}
-                          className="ml-2 mt-3 rounded-full border border-white/15 px-5 py-2.5 text-sm hover:border-white/40"
-                        >
-                          Send on WhatsApp
-                        </button>
-
-                        {l.status !== "draft" && (
-                          <div className="mt-5">
-                            <textarea
-                              value={l.reply}
-                              onChange={(e) =>
-                                patch(l.id, { reply: e.target.value })
-                              }
-                              placeholder="Paste their reply here"
-                              rows={3}
-                              className={field}
-                            />
-                            <button
-                              disabled={!l.reply.trim() || l.busy}
-                              onClick={() => review(l)}
-                              className="mt-3 rounded-full border border-white/15 px-5 py-2.5 text-sm hover:border-white/40 disabled:opacity-30"
-                            >
-                              {l.busy
-                                ? "Reading"
-                                : "Read reply and draft the next move"}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              {error && <p className="mt-4 text-sm text-rose-400">{error}</p>}
-            </section>
-
-            <p className="text-xs leading-relaxed text-zinc-500">
-              {isExample
-                ? "Example: the document, figures and names here are made up. "
-                : "Real: your document was read, the web was searched (sources shown where found) and the model judged each point. "}
-              Every total is added up in code, not by the model. This is
-              information, not legal advice. Nothing is sent for you: you
-              approve and send each message yourself.
-            </p>
-          </div>
-        )}
-      <Talk context={talkContext} />
+    <div className="flex-1 bg-cream text-[17px] leading-normal text-ink">
+      <header className="mx-auto flex max-w-[1120px] flex-wrap items-center justify-between gap-4 px-6 pt-6">
+        <a href="/" className="flex items-center gap-2.5 text-ink no-underline">
+          <Logo />
+          <span className="font-serif text-[28px] font-medium">Pariti</span>
+        </a>
+        <nav className="flex flex-wrap items-center gap-7">
+          <a href="#how" className="hidden font-medium text-ink no-underline hover:text-rust sm:inline">
+            How it works
+          </a>
+          <a href="#trust" className="hidden font-medium text-ink no-underline hover:text-rust sm:inline">
+            Why trust us
+          </a>
+          <a href={waHref()} target="_blank" rel="noopener" className={`${pill} text-[19px]`}>
+            Message on WhatsApp
+          </a>
+        </nav>
+      </header>
+      <main>
+        <Hero />
+        <OneChat />
+        <HowItWorks />
+        <Pool />
+        <Trust />
+        <Closing />
       </main>
+      <Talk />
     </div>
   );
 }
