@@ -44,7 +44,12 @@ export function Dashboard({ whatsapp }: { whatsapp: string }) {
 
   if (error && !a) return <main className="mx-auto max-w-2xl px-6 py-16 text-zinc-300">{error}</main>;
   if (!a) return <main className="mx-auto max-w-2xl px-6 py-16 text-zinc-500">Loading…</main>;
-  if (a.linked) return <AccountView a={a} change={change} justConnected={justConnected} />;
+  const callMe = async () => {
+    const r = await fetch("/api/account/call", { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    return body.message ?? body.error ?? "Failed.";
+  };
+  if (a.linked) return <AccountView a={a} change={change} justConnected={justConnected} callMe={callMe} />;
 
   const text = `link ${code}`;
   return (

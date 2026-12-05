@@ -13,6 +13,8 @@ export type Account = {
   deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; evidence?: string; next?: string; at?: number }[];
   chat: { who: "you" | "pariti"; text: string }[];
   document: string | null;
+  email?: string;
+  checkIn?: number | null;
   google: string | null;
   googleConnect: string | null;
   integrations: { name: string; state: "connected" | "waiting"; detail: string }[];
@@ -22,8 +24,10 @@ export type Account = {
 const card = "rounded-2xl border border-white/10 bg-white/[0.03] p-5";
 const h2 = "text-sm font-medium uppercase tracking-wider text-zinc-400";
 
-export function AccountView({ a, change, justConnected }: { a: Account; change: (body: object) => Promise<unknown>; justConnected: boolean }) {
+// `callMe` is given on the dashboard: a button that has Pariti ring the person's linked number.
+export function AccountView({ a, change, justConnected, callMe }: { a: Account; change: (body: object) => Promise<unknown>; justConnected: boolean; callMe?: () => Promise<string> }) {
   const [saved, setSaved] = useState(false);
+  const [calling, setCalling] = useState("");
 
   async function setSetting(k: "voice" | "language", v: string) {
     await change({ settings: { ...a.settings, [k]: v } });
@@ -38,6 +42,25 @@ export function AccountView({ a, change, justConnected }: { a: Account; change: 
         <h1 className="text-3xl font-semibold text-white">Your Pariti</h1>
         <span className="text-sm text-zinc-500">{a.number}</span>
       </header>
+
+      {callMe && (
+        <section className={card}>
+          <div className="flex items-center justify-between gap-4">
+            <p className="text-sm">A three-minute call: Pariti asks what you pay for, and carries on in WhatsApp.</p>
+            <button
+              className="shrink-0 rounded-xl bg-lime-300 px-4 py-2 font-medium text-black disabled:opacity-50"
+              disabled={calling === "…"}
+              onClick={async () => {
+                setCalling("…");
+                setCalling(await callMe());
+              }}
+            >
+              Call me now
+            </button>
+          </div>
+          {calling && calling !== "…" && <p className="mt-3 text-sm text-zinc-400">{calling}</p>}
+        </section>
+      )}
 
       <section className={card}>
         <div className="flex items-center justify-between">
@@ -93,6 +116,11 @@ export function AccountView({ a, change, justConnected }: { a: Account; change: 
             </li>
           ))}
         </ul>
+        {a.email && (
+          <p className="mt-3 border-t border-white/5 pt-3 text-sm text-zinc-500">
+            Forward bills and contracts to <span className="select-all font-mono text-white">{a.email}</span> and Pariti checks them.
+          </p>
+        )}
       </section>
 
       <section className={card}>
@@ -106,7 +134,12 @@ export function AccountView({ a, change, justConnected }: { a: Account; change: 
                   {d.what}
                   {d.other ? <span className="text-zinc-400"> · {d.other}</span> : null}
                 </span>
-                <span className="shrink-0 text-sm text-lime-300">{d.status.replace(/_/g, " ")}</span>
+                <span className="flex shrink-0 gap-3 text-sm">
+                  <span className="text-lime-300">{d.status.replace(/_/g, " ")}</span>
+                  <button className="text-zinc-500 hover:text-red-300" onClick={() => change({ forgetDeal: d.id })}>
+                    Remove
+                  </button>
+                </span>
               </div>
               <div className="text-sm text-zinc-500">
                 {[d.cost, d.renews && `renews ${d.renews}`].filter(Boolean).join(" · ")}
@@ -119,6 +152,7 @@ export function AccountView({ a, change, justConnected }: { a: Account; change: 
             </li>
           ))}
         </ul>
+        {a.checkIn && <p className="mt-3 text-sm text-zinc-500">Weekly check-in on WhatsApp: next on {new Date(a.checkIn).toLocaleDateString()}.</p>}
       </section>
 
       <section className={card}>

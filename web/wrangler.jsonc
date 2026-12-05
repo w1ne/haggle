@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "haggle", // the Worker's internal id: the deploy key is limited to it
   "account_id": "53f45abe9550f62856af4475880e0a77",
-  "main": ".open-next/worker.js",
+  "main": "worker.ts", // wraps .open-next/worker.js and adds the email handler
   "preview_urls": true, // the dev branch uploads a preview at dev-haggle.shylenkoa.workers.dev
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
