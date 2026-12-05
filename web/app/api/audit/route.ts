@@ -1,30 +1,21 @@
 import { PLAIN } from "@/lib/plain";
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import type { Part } from "@google/genai";
+import { MODEL, gemini, structured } from "@/lib/gemini";
 import { Audit, Extraction, type StreamEvent } from "@/lib/schema";
 
 export const maxDuration = 300;
 
-const MODEL = "claude-opus-5-5";
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
+const INLINE = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
 
-async function toBlocks(files: File[], text: string): Promise<Anthropic.ContentBlockParam[]> {
-  const blocks: Anthropic.ContentBlockParam[] = [];
+async function toParts(files: File[], text: string): Promise<Part[]> {
+  const parts: Part[] = [];
   for (const f of files) {
-    const data = Buffer.from(await f.arrayBuffer()).toString("base64");
-    if (f.type === "application/pdf") {
-      blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data } });
-    } else if ((IMAGE_TYPES as readonly string[]).includes(f.type)) {
-      blocks.push({
-        type: "image",
-        source: { type: "base64", media_type: f.type as (typeof IMAGE_TYPES)[number], data },
-      });
-    } else {
-      blocks.push({ type: "text", text: `File ${f.name}:\n${await f.text()}` });
-    }
+    if (INLINE.includes(f.type))
+      parts.push({ inlineData: { mimeType: f.type, data: Buffer.from(await f.arrayBuffer()).toString("base64") } });
+    else parts.push({ text: `File ${f.name}:\n${await f.text()}` });
   }
-  if (text.trim()) blocks.push({ type: "text", text: `Pasted by the customer:\n${text}` });
-  return blocks;
+  if (text.trim()) parts.push({ text: `Pasted by the customer:\n${text}` });
+  return parts;
 }
 
 export async function POST(req: Request) {
@@ -40,30 +31,15 @@ export async function POST(req: Request) {
       const send = (e: StreamEvent) => controller.enqueue(enc.encode(JSON.stringify(e) + "\n"));
       try {
         if (files.length === 0 && !text.trim()) throw new Error("Nothing to read: drop a file or paste the text.");
-        const client = new Anthropic();
-        const docs = await toBlocks(files, text);
+        const ai = gemini();
+        const docs = await toParts(files, text);
 
         // 1. Read the document.
         send({ t: "step", label: "Reading your document" });
-        const read = await client.messages.parse({
-          model: MODEL,
-          max_tokens: 16000,
-          output_config: { effort: "low", format: zodOutputFormat(Extraction) },
-          messages: [
-            {
-              role: "user",
-              content: [
-                ...docs,
-                {
-                  type: "text",
-                  text: "Extract this quote, bill or contract exactly as printed. Copy every priced line; do not merge, drop or recalculate lines. For a contract, list every clause that affects money, duration, renewal, termination, penalties, deposits or liability under terms, quoting its operative words in the detail. Use null where the document does not say.",
-                },
-              ],
-            },
-          ],
-        });
-        const extraction = read.parsed_output;
-        if (!extraction) throw new Error("Could not read the document.");
+        const extraction = await structured(ai, Extraction, [
+          ...docs,
+          { text: "Extract this quote, bill or contract exactly as printed. Copy every priced line; do not merge, drop or recalculate lines. For a contract, list every clause that affects money, duration, renewal, termination, penalties, deposits or liability under terms, quoting its operative words in the detail. Use null where the document does not say." },
+        ]);
         send({ t: "extraction", data: extraction });
 
         // 2. Research fair prices and competitors on the web.
@@ -84,48 +60,34 @@ export async function POST(req: Request) {
           `Then find three to five competing vendors near the customer who do the same work, with their website and, where published, email and phone. ` +
           `Report what you found as short plain notes: fair price ranges with sources, lines that look padded or unnecessary, contract terms that can cost the customer, and the competitors. Say plainly when you could not find a reference for a line.`;
 
-        const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: brief }];
         let notes = "";
         const seen = new Set<string>();
-        for (let turn = 0; turn < 4; turn++) {
-          const run = client.beta.messages.stream({
-            model: MODEL,
-            max_tokens: 32000,
-            betas: ["server-side-fallback-2026-07-01"],
-            fallbacks: "default",
-            output_config: { effort: "medium" },
-            tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 10 }],
-            messages,
-          });
-          run.on("text", (delta) => {
-            notes += delta;
-            send({ t: "note", text: delta });
-          });
-          run.on("contentBlock", (block) => {
-            if (block.type === "server_tool_use" && block.name === "web_search") {
-              const query = (block.input as { query?: string }).query;
-              if (query && !seen.has(query)) {
-                seen.add(query);
-                send({ t: "search", query });
-              }
+        const sources = new Map<string, string>();
+        const run = await ai.models.generateContentStream({
+          model: MODEL,
+          contents: [{ role: "user", parts: [{ text: brief }] }],
+          config: { tools: [{ googleSearch: {} }] },
+        });
+        for await (const chunk of run) {
+          if (chunk.text) {
+            notes += chunk.text;
+            send({ t: "note", text: chunk.text });
+          }
+          const ground = chunk.candidates?.[0]?.groundingMetadata;
+          for (const query of ground?.webSearchQueries ?? [])
+            if (!seen.has(query)) {
+              seen.add(query);
+              send({ t: "search", query });
             }
-          });
-          const msg = await run.finalMessage();
-          if (msg.stop_reason === "refusal") throw new Error("The model declined this document.");
-          if (msg.stop_reason !== "pause_turn") break;
-          messages.push({ role: "assistant", content: msg.content });
+          for (const g of ground?.groundingChunks ?? []) if (g.web?.uri) sources.set(g.web.uri, g.web.title ?? "");
         }
+        if (sources.size) notes += `\n\nSources found:\n${[...sources].map(([uri, title]) => `- ${title} ${uri}`).join("\n")}`;
 
         // 3. Turn the research into verdicts and messages.
         send({ t: "step", label: "Writing the audit and your messages" });
-        const judged = await client.messages.parse({
-          model: MODEL,
-          max_tokens: 20000,
-          output_config: { effort: "medium", format: zodOutputFormat(Audit) },
-          messages: [
-            {
-              role: "user",
-              content:
+        const audit = await structured(ai, Audit, [
+          {
+            text:
                 `You are helping a customer negotiate a ${extraction.docType}.\n` +
                 (goal ? `Their goal: ${goal}\n` : "") +
                 `\nExtracted document:\n${JSON.stringify(extraction, null, 2)}\n\nResearch notes:\n${notes}\n\n` +
@@ -136,18 +98,11 @@ export async function POST(req: Request) {
                 `Give a verdict for every extracted line, by index. Only give a fair range you can back with the notes or with well-known market prices; otherwise use "unclear" with nulls. Do not add up totals: the app does the arithmetic. ` +
                 `Write the counter-offer to the current vendor and the request for quotes to competitors as the customer would send them: polite, specific, short, in ${extraction.language}, asking for a written all-in price. Never invent facts, competing offers or deadlines. ` +
                 `List only competitors that appear in the research notes.`,
-            },
-          ],
-        });
-        if (!judged.parsed_output) throw new Error("Could not write the audit.");
-        send({ t: "audit", data: judged.parsed_output });
+          },
+        ]);
+        send({ t: "audit", data: audit });
       } catch (err) {
-        const message =
-          err instanceof Anthropic.AuthenticationError || String(err).includes("authentication method")
-            ? "Live audits are not switched on here yet (the server has no Claude API key). Try the example below."
-            : err instanceof Error
-              ? err.message
-              : "Something went wrong.";
+        const message = err instanceof Error ? err.message : "Something went wrong.";
         send({ t: "error", message });
       } finally {
         controller.close();

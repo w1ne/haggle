@@ -15,7 +15,7 @@ export default function Privacy() {
       </p>
       <h2 className="mt-8 text-xl font-medium text-white">Who processes it</h2>
       <p className="mt-3">
-        Documents and messages are processed by Anthropic (Claude). Voice is processed by Google (Gemini). WhatsApp
+        Documents, messages and voice are processed by Google (Gemini). WhatsApp
         messages pass through Meta, and phone calls through Twilio. The site runs on Cloudflare.
       </p>
       <h2 className="mt-8 text-xl font-medium text-white">How long we keep it</h2>

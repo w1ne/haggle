@@ -15,7 +15,7 @@ const env = (k: string, d = "") => process.env[k] ?? d;
 const WEB = env("WEB_URL", "https://haggle.shylenkoa.workers.dev");
 
 type Chat = {
-  history: unknown[]; // the conversation with the agent, tool calls included
+  history: Turn[]; // the conversation with the agent, tool calls included
   files?: { data: Buffer; type: string }[]; // the document waiting to be checked
   pasted?: string;
   extraction?: Extraction;
@@ -108,8 +108,8 @@ export function rememberCall(from: string, summary: string) {
   const k = key(from);
   const c: Chat = chats.get(k) ?? { history: [] };
   chats.set(k, c);
-  c.history.push({ role: "user", content: `[Note: the customer just spoke with you on a voice call. Summary: ${summary}]` });
-  c.history.push({ role: "assistant", content: [{ type: "text", text: "Understood, I have the call in mind." }] });
+  c.history.push({ role: "user", parts: [{ text: `[Note: the customer just spoke with you on a voice call. Summary: ${summary}]` }] });
+  c.history.push({ role: "model", parts: [{ text: "Understood, I have the call in mind." }] });
   save();
 }
 
@@ -180,7 +180,7 @@ async function media(url: string) {
 }
 
 async function transcribe(audio: Buffer, mimeType: string) {
-  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
+  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
   const res = await ai.models.generateContent({
     model: env("GEMINI_TEXT_MODEL", "gemini-flash-latest"),
     contents: [
@@ -322,15 +322,25 @@ You act through your tools. Decide yourself which to use; do not ask permission 
 
 Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
 
-async function claude(messages: unknown[], memory = "") {
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": env("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: env("AGENT_MODEL", "claude-opus-5-5"), max_tokens: 1500, system: SYSTEM + (memory ? `\n\nWhat you remember about this person from before:\n${memory}` : ""), tools: TOOLS, messages }),
+type Turn = { role: string; parts: any[] };
+
+// One step of the chat agent: the model's turn, which may hold text and tool calls.
+async function think(history: Turn[], memory = ""): Promise<Turn> {
+  // The model needs the conversation to open with something the customer said.
+  let turns = history.slice(-30);
+  while (turns.length && !(turns[0].role === "user" && turns[0].parts.some((p) => p.text))) turns = turns.slice(1);
+  const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
+  const res = await ai.models.generateContent({
+    model: env("GEMINI_TEXT_MODEL", "gemini-flash-latest"),
+    contents: turns,
+    config: {
+      systemInstruction: SYSTEM + (memory ? `\n\nWhat you remember about this person from before:\n${memory}` : ""),
+      tools: [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
+    },
   });
-  const body = (await res.json()) as { content?: any[]; stop_reason?: string; error?: { message: string } };
-  if (!res.ok || !body.content) throw new Error(body.error?.message ?? "The agent is not reachable right now.");
-  return body as { content: any[]; stop_reason: string };
+  const content = res.candidates?.[0]?.content;
+  if (!content?.parts?.length) throw new Error("The agent is not reachable right now.");
+  return { role: "model", parts: content.parts };
 }
 
 // One incoming WhatsApp message. The agent answers through `send`, possibly several times.
@@ -355,24 +365,24 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       return await send(from, "Cleared. Send me the next document.");
     }
 
-    c.history.push({ role: "user", content: text || "(empty message)" });
+    c.history.push({ role: "user", parts: [{ text: text || "(empty message)" }] });
     for (let step = 0; step < 6; step++) {
-      const r = await claude(c.history.slice(-30), (c.memory ?? []).join("\n"));
-      c.history.push({ role: "assistant", content: r.content });
-      for (const b of r.content) if (b.type === "text" && b.text.trim()) await send(from, b.text.trim());
-      if (r.stop_reason !== "tool_use") break;
+      const turn = await think(c.history, (c.memory ?? []).join("\n"));
+      c.history.push(turn);
+      for (const p of turn.parts) if (p.text?.trim() && !p.thought) await send(from, p.text.trim());
+      const calls = turn.parts.filter((p) => p.functionCall);
+      if (!calls.length) break;
       const results = [];
-      for (const b of r.content) {
-        if (b.type !== "tool_use") continue;
-        let out: string;
+      for (const { functionCall: f } of calls) {
+        let result: string;
         try {
-          out = await act(c, b.name, b.input ?? {}, from, send, phone);
+          result = await act(c, f.name, f.args ?? {}, from, send, phone);
         } catch (e) {
-          out = `FAILED: ${e instanceof Error ? e.message : "unknown error"}`;
+          result = `FAILED: ${e instanceof Error ? e.message : "unknown error"}`;
         }
-        results.push({ type: "tool_result", tool_use_id: b.id, content: out });
+        results.push({ functionResponse: { id: f.id, name: f.name, response: { result } } });
       }
-      c.history.push({ role: "user", content: results });
+      c.history.push({ role: "user", parts: results });
     }
   } catch (e) {
     return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
