@@ -9,3 +9,6 @@ node_modules
 voice/.data/
 voice/agent/.venv/
 __pycache__/
+bridge/target/
+docs/rust-hft.md
+docs/architecture.md
