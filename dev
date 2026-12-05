@@ -12,20 +12,33 @@ setup() {
   if [ -z "$key" ]; then
     read -rsp "Gemini API key (free at https://aistudio.google.com/apikey): " key; echo
   fi
-  local secret; secret=$(grep -s '^VOICE_SECRET=' voice/.env | cut -d= -f2- || true)
+  local secret="${VOICE_SECRET:-}"
+  [ -z "$secret" ] && secret=$(grep -s '^VOICE_SECRET=' voice/.env | cut -d= -f2- || true)
   [ -z "$secret" ] && secret=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
   if [ ! -f voice/.env ]; then
     cp voice/.env.example voice/.env
   fi
+  # Keys set in the environment (Codespaces secrets) go into the settings files. Not printed.
+  # WEB_URL and PUBLIC_URL stay local (below). The live WhatsApp number's and phone line's keys only with
+  # DEV_WHATSAPP=1, so a local server does not answer the live number.
+  local k
+  for k in $(grep -oE '^[A-Z_]+=' voice/.env.example | tr -d =); do
+    case "$k" in WEB_URL|PUBLIC_URL) continue ;; META_TOKEN|META_PHONE_ID|SIP_USER|SIP_PASSWORD) [ "${DEV_WHATSAPP:-}" = 1 ] || continue ;; esac
+    if [ -n "${!k:-}" ]; then set_var voice/.env "$k" "${!k}"; fi
+  done
   set_var voice/.env GEMINI_API_KEY "$key"
   set_var voice/.env VOICE_SECRET "$secret"
   set_var voice/.env WEB_URL http://localhost:3000
   set_var voice/.env PUBLIC_URL http://localhost:8787
-  set_var voice/.env CHATS_FILE "$PWD/voice/.data/chats.json"
   touch web/.env.local
   set_var web/.env.local GEMINI_API_KEY "$key"
   set_var web/.env.local VOICE_URL http://localhost:8787
   set_var web/.env.local VOICE_SECRET "$secret"
+  # Website sign-in (Clerk): optional. Empty keys mean no sign-in button and no dashboard.
+  for k in NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY; do
+    if [ -n "${!k:-}" ]; then set_var web/.env.local "$k" "${!k}"
+    elif ! grep -q "^$k=" web/.env.local; then set_var web/.env.local "$k" ""; fi
+  done
   (cd web && npm ci --no-audit --no-fund)
   (cd voice && npm ci --no-audit --no-fund)
   echo "Ready. Run ./dev to start, ./dev chat to talk to the agent."
