@@ -61,7 +61,7 @@ Measure verified savings against a comparable original offer, net of added charg
 flowchart LR
   user([Customer])
   subgraph Cloudflare
-    web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Pariti]
+    web[web/ Next.js site<br/>landing page, Talk to Pariti,<br/>document and reply routes]
   end
   subgraph Server[Always-on server, Docker]
     srv[voice/server.ts + agent.ts<br/>Mastra agent, memory,<br/>tools, follow-ups]
@@ -95,7 +95,7 @@ There are four ways in, and one agent behind them.
 
 | Way in | Path |
 |---|---|
-| Website | The page posts the document to `/api/audit`. The result streams back as it is found. |
+| Website | The landing page (the pitch) sends people to WhatsApp, and "Talk to Pariti" talks to them in the browser or rings their phone. |
 | WhatsApp chat | Meta posts each message to `voice/server.ts` (`/meta`). An agent with tools decides what to do and answers in the chat. |
 | WhatsApp call | Meta posts the caller's WebRTC offer. The server forwards it to `voice/agent/bot.py`, which answers the call and runs Gemini Live. |
 | Phone call | Twilio streams the call to `voice/server.ts` (or to the Rust bridge in `bridge/`). Waiting for a phone number. |
@@ -103,6 +103,7 @@ There are four ways in, and one agent behind them.
 ### The parts
 
 - `web/`: the site, on Cloudflare Workers.
+  - `app/page.tsx` and `lib/landing.ts`: the landing page, with a WhatsApp chat you can step through. Its numbers are illustrative and match the demo person (Yettel, 20 GB, 9 990 Ft); savings are worked out in code.
   - `app/api/audit/route.ts`: three steps on Gemini Flash. Read the document into a fixed shape, research prices and law with Google Search, then write the verdicts and the messages.
   - `app/api/reply/route.ts`: reads the other side's answer and writes the next move.
   - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Pariti". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
