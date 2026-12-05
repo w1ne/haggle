@@ -538,6 +538,11 @@ const server = createServer(async (req, res) => {
       if (rang.some((r) => r.to === to && now - r.at < 600_000)) return json(res, 429, { error: "We just called that number. Try again in ten minutes." });
       if (rang.length >= 30) return json(res, 429, { error: "Too many calls right now. Try again later." });
       rang.push({ to, at: now });
+      if (SIP) {
+        // Our own phone line: the voice agent rings them and runs the call.
+        await phone.callCustomer(to);
+        return json(res, 200, { id: "phone" });
+      }
       const id = randomUUID();
       const call: Call = { brief: { to, customer: "", job: "", provider: env("PROVIDER", "gemini") as Brief["provider"], inbound: true }, status: "dialing", transcript: [] };
       calls.set(id, call);
