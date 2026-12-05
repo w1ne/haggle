@@ -1,4 +1,4 @@
-import { GoogleGenAI, Modality, type Part } from "@google/genai";
+import { EndSensitivity, GoogleGenAI, Modality, type Part } from "@google/genai";
 import { gemini, structured } from "@/lib/gemini";
 import { REPORT_OUTCOME, RULES_HU, callInstructions, makePlan, planText, type Negotiation, type Now, type Plan } from "@/lib/negotiator";
 import { ContractFacts } from "@/lib/schema";
@@ -53,14 +53,16 @@ export async function POST(req: Request) {
       ]);
     }
 
-    const now: Now = { company: facts.provider, plan: facts.plan, monthly: facts.monthly, currency: facts.currency, detail: facts.detail, loyalty: facts.loyalty };
+    // The name as said on the call: "Yettel (sample)" -> "Yettel". facts keep the name as read.
+    const provider = facts.provider.replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim() || facts.provider;
+    const now: Now = { company: provider, plan: facts.plan, monthly: facts.monthly, currency: facts.currency, detail: facts.detail, loyalty: facts.loyalty };
 
     // 2. The plan, only for a call to the customer's own provider.
     let plan: Plan | undefined;
     if (kind === "current")
       plan = await makePlan({
         customer: facts.customer,
-        company: facts.provider,
+        company: provider,
         service: facts.service,
         now,
         answers: [],
@@ -74,7 +76,7 @@ export async function POST(req: Request) {
       kind === "current"
         ? {
             kind,
-            company: facts.provider,
+            company: provider,
             service: facts.service,
             now,
             plan,
@@ -98,6 +100,8 @@ export async function POST(req: Request) {
       tools: [{ functionDeclarations: [{ name: REPORT_OUTCOME.name, description: REPORT_OUTCOME.description, parametersJsonSchema: REPORT_OUTCOME.parameters }] }],
       inputAudioTranscription: {},
       outputAudioTranscription: {},
+      // A provider's employee pauses to think or to check; a short pause must not end their turn.
+      realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, silenceDurationMs: 1200 } },
     };
     const ai = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: "v1alpha" } });
     const token = await ai.authTokens.create({
