@@ -136,6 +136,8 @@ There are four ways in, and one agent behind them.
 
 ## Develop
 
+Full guide, including the shared dev copy and where every key lives: [docs/development.md](docs/development.md).
+
 - In GitHub Codespaces: Code → Codespaces → Create codespace. The Gemini key comes from the repository's Codespaces secret, setup runs by itself, then `./dev`.
 - On a laptop (Node 24): `./dev setup` (asks for a Gemini key once; get one free at https://aistudio.google.com/apikey), then:
   - `./dev`: the site on http://localhost:3000 and the agent server on http://localhost:8787
