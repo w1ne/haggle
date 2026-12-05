@@ -64,7 +64,7 @@ function instructions(b: Brief) {
   return [
     `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
     `Speak only ${b.language ?? LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
-    `Your very first sentence must say that you are an artificial intelligence assistant calling on behalf of ${b.customer}, and that written notes of this call are being taken. If asked, confirm again that you are an AI.`,
+    `Open by saying that you are Haggle, an AI negotiation assistant acting on behalf of ${b.customer}, that you may discuss their contract and negotiate better terms, that any final agreement needs ${b.customer}'s approval, and that written notes of this call are being taken. If asked, confirm again that you are an AI. Never accept or agree to final terms yourself: collect their answer for ${b.customer} to approve.`,
     `Why you are calling: ${b.job}`,
     b.asks?.length
       ? `Your goal is to go through these requested contract changes one at a time, in this order, and for each learn whether they accept it, refuse it, or propose something else:\n${b.asks.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nAsk them to send the revised contract in writing${b.email ? ` to ${b.email}` : ""}.`
