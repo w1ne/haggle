@@ -1,4 +1,4 @@
-import { GoogleGenAI, Modality, type Part } from "@google/genai";
+import { EndSensitivity, GoogleGenAI, Modality, type Part } from "@google/genai";
 import { gemini, structured } from "@/lib/gemini";
 import { REPORT_OUTCOME, RULES_HU, callInstructions, makePlan, planText, type Negotiation, type Now, type Plan } from "@/lib/negotiator";
 import { ContractFacts } from "@/lib/schema";
@@ -100,6 +100,8 @@ export async function POST(req: Request) {
       tools: [{ functionDeclarations: [{ name: REPORT_OUTCOME.name, description: REPORT_OUTCOME.description, parametersJsonSchema: REPORT_OUTCOME.parameters }] }],
       inputAudioTranscription: {},
       outputAudioTranscription: {},
+      // A provider's employee pauses to think or to check; a short pause must not end their turn.
+      realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, silenceDurationMs: 1200 } },
     };
     const ai = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: "v1alpha" } });
     const token = await ai.authTokens.create({
