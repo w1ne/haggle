@@ -9,6 +9,7 @@ this service asks it for the caller's brief and passes every tool call back to i
 import asyncio
 import os
 import re
+import time
 
 import aiohttp
 from aiohttp import web
@@ -33,6 +34,10 @@ from pipecat.transports.sip.transport import SIPParams, SIPTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.whatsapp.api import WhatsAppApi, WhatsAppWebhookRequest
 from pipecat.transports.whatsapp.client import WhatsAppClient
+from pipecat.transports.daily.transport import DailyDialinSettings, DailyParams, DailyTransport
+from pipecat.transports.daily.utils import DailyRESTHelper, DailyRoomParams, DailyRoomProperties, DailyRoomSipParams
+
+from phone import dialin_call, dialout_failure, phone_line
 
 SERVER = os.environ.get("SERVER_URL", "http://127.0.0.1:8787")
 SECRET = {"x-voice-secret": os.environ["VOICE_SECRET"]}
@@ -93,8 +98,10 @@ def gemini_for(brief: dict) -> "Gemini":
     )
 
 
-async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSession, hang_up, started=None):
-    """Run one conversation on any transport: the call's audio <-> Gemini Live, tools via the server."""
+async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSession, hang_up, started=None,
+                   greet_on="on_client_connected", stop: asyncio.Event | None = None):
+    """Run one conversation on any transport: the call's audio <-> Gemini Live, tools via the server.
+    The agent starts speaking on `greet_on`; setting `stop` ends the call."""
     ref = brief.get("ref")
     llm = gemini_for(brief)
     context = LLMContext([{"role": "user", "content": "The call has just been answered. Start speaking now."}])
@@ -113,7 +120,7 @@ async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSess
     for t in brief["tools"]:
         llm.register_function(t["name"], tool)
 
-    @transport.event_handler("on_client_connected")
+    @transport.event_handler(greet_on)
     async def connected(_transport, _client):
         logger.info(f"call connected: {caller[:5]}…")
         await task.queue_frames([LLMRunFrame()])
@@ -123,12 +130,20 @@ async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSess
         await task.cancel()
 
     runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+
+    async def stopper():
+        await stop.wait()
+        await task.cancel()
+
+    watcher = asyncio.create_task(stopper()) if stop else None
     try:
         if started:
             await asyncio.sleep(0.5)  # let the transport attach before the call is answered or dialled
             await started()
         await runner
     finally:
+        if watcher:
+            watcher.cancel()
         # Whoever hung up: the server saves the call into the person's memory and chat.
         body = {"from": caller, "name": "call_ended", "args": {"transcript": transcript(context)}, "ref": ref}
         try:
@@ -256,6 +271,132 @@ async def sip_dial(brief: dict, http: aiohttp.ClientSession, failed):
     await converse(transport, brief["to"], brief, http, connection.hangup, started=place)
 
 
+# ---- Ordinary phone calls through our Daily (daily.co) number: one Daily room per call, the phone joins it.
+DAILY_API = os.environ.get("DAILY_API_URL", "https://api.daily.co/v1")
+_caller_id: dict[str, str | None] = {}
+
+
+def daily_rest(http: aiohttp.ClientSession) -> DailyRESTHelper:
+    return DailyRESTHelper(daily_api_key=os.environ["DAILY_API_KEY"], daily_api_url=DAILY_API, aiohttp_session=http)
+
+
+async def daily_room(http: aiohttp.ClientSession, **properties) -> tuple[str, str]:
+    """A private room that ends itself after an hour, and an owner token for the agent."""
+    rest = daily_rest(http)
+    props = DailyRoomProperties(exp=int(time.time()) + 3600, eject_at_room_exp=True, **properties)
+    room = await rest.create_room(DailyRoomParams(privacy="private", properties=props))
+    return room.url, await rest.get_token(room.url, 3600)
+
+
+async def daily_caller_id(http: aiohttp.ClientSession) -> str | None:
+    """The id Daily gave DAILY_PHONE_NUMBER, so calls show our number. None: Daily picks."""
+    number = os.environ.get("DAILY_PHONE_NUMBER", "")
+    if number and number not in _caller_id:
+        auth = {"Authorization": f"Bearer {os.environ['DAILY_API_KEY']}"}
+        async with http.get(f"{DAILY_API}/purchased-phone-numbers", headers=auth) as r:
+            data = await r.json()
+        _caller_id[number] = next((n["id"] for n in data.get("data", []) if n.get("number") == number), None)
+    return _caller_id.get(number)
+
+
+async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup=None, **kw):
+    """Run the conversation in a Daily room; at the end the room is deleted, which hangs up the phone."""
+    transport = DailyTransport(
+        url, token, "Pariti",
+        DailyParams(api_key=os.environ["DAILY_API_KEY"], api_url=DAILY_API, dialin_settings=kw.pop("dialin", None),
+                    audio_in_enabled=True, audio_out_enabled=True),
+    )
+    stop = asyncio.Event()
+
+    async def hang_up():
+        stop.set()
+
+    if setup:
+        setup(transport, stop)
+    joined = asyncio.Event()
+
+    @transport.event_handler("on_client_connected")
+    async def on_joined(_t, _p):
+        joined.set()
+
+    @transport.event_handler("on_dialin_error")
+    async def on_dialin_error(_t, data):
+        stop.set()
+
+    async def watchdog():  # the phone never reached the room (a dropped dial-in, a dial-out nobody took)
+        try:
+            await asyncio.wait_for(joined.wait(), 90)
+        except TimeoutError:
+            logger.error("Daily: no phone joined the room in 90 s")
+            stop.set()
+
+    watch = asyncio.create_task(watchdog())
+    try:
+        await converse(transport, caller, brief, http, hang_up, stop=stop, **kw)
+    finally:
+        watch.cancel()
+        try:
+            await daily_rest(http).delete_room_by_url(url)
+        except Exception as e:
+            logger.error(f"Daily room cleanup: {e}")
+
+
+async def daily_answer(call: dict, http: aiohttp.ClientSession):
+    """A call to our Daily number: Daily holds it until the agent is in a room, then puts it through."""
+    caller = call["caller"]
+    brief, (url, token) = await asyncio.gather(
+        fetch_brief(http, caller),
+        daily_room(http, sip=DailyRoomSipParams(display_name=caller or "caller", sip_mode="dial-in", num_endpoints=1)),
+    )
+    logger.info(f"Daily call from {caller[:5]}…")
+    dialin = DailyDialinSettings(call_id=call["call_id"], call_domain=call["call_domain"])
+    await daily_call(http, url, token, caller, brief, dialin=dialin)
+
+
+async def daily_dial(brief: dict, http: aiohttp.ClientSession, failed):
+    """Ring a phone number from our Daily number and run the conversation once they answer."""
+    url, token = await daily_room(http, enable_dialout=True)
+    answered = False
+    done = False
+
+    def setup(transport, stop: asyncio.Event):
+        async def give_up(reason: str):
+            nonlocal done
+            if not done:
+                done = True
+                logger.error(f"Daily dial-out: {reason}")
+                await failed(brief, reason)
+                stop.set()
+
+        @transport.event_handler("on_joined")
+        async def joined(t, _data):
+            settings = {"phoneNumber": f"+{brief['to']}"}
+            try:
+                if caller_id := await daily_caller_id(http):
+                    settings["callerId"] = caller_id
+            except Exception as e:
+                logger.warning(f"Daily caller id: {e}")
+            _, err = await t.start_dialout(settings)
+            if err:
+                await give_up(dialout_failure(brief["to"], err))
+
+        @transport.event_handler("on_dialout_answered")
+        async def on_answered(_t, _data):
+            nonlocal answered
+            answered = True
+
+        @transport.event_handler("on_dialout_error")
+        async def on_error(_t, data):
+            await give_up(dialout_failure(brief["to"], data))
+
+        @transport.event_handler("on_dialout_stopped")
+        async def on_stopped(_t, _data):
+            if not answered:
+                await give_up("they did not pick up")
+
+    await daily_call(http, url, token, brief["to"], brief, setup=setup, greet_on="on_dialout_answered")
+
+
 async def main():
     http = aiohttp.ClientSession()
     whatsapp = WhatsAppClient(
@@ -288,9 +429,10 @@ async def main():
             return web.json_response({}, status=401)
         brief = await req.json()
         if brief.get("via") == "phone":
-            if not os.environ.get("SIP_USER"):
+            line = phone_line()
+            if not line:
                 return web.json_response({"error": "No phone line is set up."}, status=503)
-            t = asyncio.create_task(sip_dial(brief, http, failed))
+            t = asyncio.create_task((daily_dial if line == "daily" else sip_dial)(brief, http, failed))
             calls.add(t)
             t.add_done_callback(calls.discard)
             return web.json_response({"ok": True})
@@ -343,9 +485,28 @@ async def main():
             return web.json_response({"error": str(e)}, status=500)
         return web.json_response({"ok": True})
 
+    async def daily_dialin(req: web.Request):
+        # Daily's pinless dial-in webhook, checked (signature) and passed on by the main server.
+        if req.headers.get("x-voice-secret") != SECRET["x-voice-secret"]:
+            return web.json_response({}, status=401)
+        call = dialin_call(await req.json())
+        if call and os.environ.get("DAILY_API_KEY"):
+
+            async def answer():
+                try:
+                    await daily_answer(call, http)
+                except Exception as e:
+                    logger.error(f"Daily call: {e}")
+
+            t = asyncio.create_task(answer())
+            calls.add(t)
+            t.add_done_callback(calls.discard)
+        return web.json_response({"ok": True})
+
     app = web.Application()
     app.router.add_post("/call", webhook)
     app.router.add_post("/dial", dial)
+    app.router.add_post("/daily/dialin", daily_dialin)
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("AGENT_PORT", "8788"))

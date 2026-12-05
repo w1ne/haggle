@@ -1,0 +1,71 @@
+"""Offline checks of the Daily phone decisions: python -m unittest test_phone (in voice/agent)."""
+
+import unittest
+
+from daily_setup import dialin_entries, dialin_secret
+from phone import dialin_call, dialout_failure, phone_line
+
+
+class PhoneLine(unittest.TestCase):
+    def test_nothing_set_means_no_line(self):
+        self.assertIsNone(phone_line({}))
+        self.assertIsNone(phone_line({"CALL_VIA": "daily"}))
+
+    def test_sip_only_stays_sip(self):
+        self.assertEqual(phone_line({"SIP_USER": "1"}), "sip")
+        self.assertEqual(phone_line({"SIP_USER": "1", "CALL_VIA": "daily"}), "sip")
+
+    def test_daily_only(self):
+        self.assertEqual(phone_line({"DAILY_API_KEY": "k"}), "daily")
+
+    def test_both_prefers_sip_unless_asked(self):
+        both = {"DAILY_API_KEY": "k", "SIP_USER": "1"}
+        self.assertEqual(phone_line(both), "sip")
+        self.assertEqual(phone_line({**both, "CALL_VIA": "Daily "}), "daily")
+        self.assertEqual(phone_line({**both, "CALL_VIA": "sip"}), "sip")
+
+
+class DialinWebhook(unittest.TestCase):
+    def test_real_call(self):
+        body = {"From": "+36 20 123 4567", "To": "+12095932469", "callId": "a7bf", "callDomain": "9c97", "sipHeaders": {}}
+        self.assertEqual(dialin_call(body), {"caller": "36201234567", "call_id": "a7bf", "call_domain": "9c97"})
+
+    def test_config_test_request_is_not_a_call(self):
+        self.assertIsNone(dialin_call({"test": "test"}))
+        self.assertIsNone(dialin_call({"From": "+1", "callId": "x"}))
+        self.assertIsNone(dialin_call([]))
+
+    def test_sip_caller_without_number(self):
+        self.assertEqual(dialin_call({"callId": "a", "callDomain": "b"})["caller"], "")
+
+
+class DialoutFailure(unittest.TestCase):
+    def test_international_is_explained(self):
+        self.assertIn("only call US and Canada", dialout_failure("36201234567", "dialout not allowed"))
+
+    def test_us_number_gives_the_reason(self):
+        msg = dialout_failure("12025550123", {"errorMsg": "busy"})
+        self.assertNotIn("US and Canada", msg)
+        self.assertIn("busy", msg)
+
+
+class Setup(unittest.TestCase):
+    def test_secret_matches_the_server(self):
+        # voice/test/daily.test.ts checks the server side derives a 32-byte key the same way
+        self.assertEqual(dialin_secret("test-key"), "oj0YGxOJC2YGvI9j4vJLfTidZ2y7v3iJI5gdYpPn96k=")  # same value pinned in voice/test/daily.test.ts
+        self.assertEqual(len(__import__("base64").b64decode(dialin_secret("k"))), 32)
+
+    def test_dialin_keeps_other_entries_and_replaces_ours(self):
+        current = [
+            {"phone_number": "+1209", "room_creation_api": "https://old", "sip_uri": "x@y", "hmac": "old"},
+            {"room_creation_api": "https://interconnect", "sip_uri": "a@b"},
+        ]
+        out = dialin_entries(current, "+1209", "https://new/daily/dialin", "s")
+        self.assertEqual(out, [
+            {"room_creation_api": "https://interconnect"},
+            {"phone_number": "+1209", "room_creation_api": "https://new/daily/dialin", "name_prefix": "pariti", "hmac": "s"},
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

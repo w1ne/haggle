@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Hono, type MiddlewareHandler } from "hono";
 import { serve } from "@hono/node-server";
 import { PLAIN } from "./plain.ts";
+import { dailySigned, dialinSecret } from "./daily.ts";
 import { NEGOTIATION_OUTCOME, callInstructions, type Negotiation } from "../web/lib/negotiator.ts";
 import { VOICES, account, callEnded, composioEvent, verifyComposio, webCallEnded, changeAccount, digits, disconnectGoogle, googleOn, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
 import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaFailures, metaMessages, metaSend, metaSigned, token, whatsapp } from "./whatsapp.ts";
@@ -13,7 +14,9 @@ import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwn
 const env = (k: string, d = "") => process.env[k] || d;
 const SECRET = env("VOICE_SECRET"); // the website and the voice agent send it as x-voice-secret
 const AGENT = env("AGENT_URL", "http://127.0.0.1:8788"); // the voice agent
-const SIP = !!env("SIP_USER"); // our own phone line
+const SIP = !!env("SIP_USER"); // our own phone line (Zadarma)
+const DAILY = !!env("DAILY_API_KEY"); // our number at Daily (daily.co)
+const PHONE = SIP || DAILY; // a phone line: the voice agent picks which one dials (agent/phone.py phone_line)
 
 type Brief = {
   to: string;
@@ -148,7 +151,7 @@ const phone: Phone = {
   async callCustomer(to) {
     const brief: Brief = { to, customer: "", job: "", inbound: true, context: await voiceContext(to), memory: await memoryOf(to), language: await lang(to) };
     const p: Placed = { customer: true, report: (t) => void metaSend(digits(to), `I tried to call you: ${t} Reply *call me* to try again.`) };
-    if (SIP) {
+    if (PHONE) {
       await ring(brief, "phone", p);
       return "Their phone is ringing.";
     }
@@ -157,7 +160,7 @@ const phone: Phone = {
   async callOtherSide(b, report) {
     // A real phone line rings anyone; WhatsApp only people who agreed to be called.
     const p = { report };
-    if (SIP) {
+    if (PHONE) {
       await ring(b, "phone", p);
       return "The call is being placed from our number. The customer gets the result when it ends.";
     }
@@ -175,7 +178,7 @@ async function settingsPage(who: string, googleConnect: string | null) {
     integrations: [
       { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
       { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}. Pariti watches them for new bills and only writes drafts.` : "Lets Pariti find your bills in your mail and files, draft emails to providers, and add renewal dates to your calendar.") : "Google sign-in is being set up." },
-      { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
+      { name: "Phone calls", state: PHONE ? "connected" : "waiting", detail: PHONE ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
     ],
     googleConnect,
     ...a,
@@ -236,6 +239,23 @@ app.post("/meta", async (c) => {
   if (b.entry?.some((e: any) => e.changes?.some((ch: any) => ch.value?.calls?.length)))
     fetch(`${AGENT}/call`, { method: "POST", headers: { "content-type": "application/json", "x-voice-secret": SECRET }, body: raw }).catch((e) => console.error("voice agent:", e.message));
   return c.body(null, 200);
+});
+
+// A call to our Daily number (pinless dial-in webhook, signed with the config's hmac). The voice agent
+// creates a room, joins it and Daily puts the held call through. Tester callers (DEV_NUMBERS) go to dev unchanged.
+app.post("/daily/dialin", async (c) => {
+  const raw = await c.req.text();
+  const ts = c.req.header("x-pinless-timestamp") ?? "";
+  const sig = c.req.header("x-pinless-signature") ?? "";
+  if (!DAILY || !dailySigned(raw, ts, sig, dialinSecret(env("DAILY_API_KEY"), env("DAILY_DIALIN_HMAC")))) return c.json({}, 401);
+  const b = JSON.parse(raw);
+  if (!b.callId) return c.json({ ok: true }); // Daily's {"test":"test"} when the config is saved
+  if (env("DEV_URL") && DEV_NUMBERS.includes(digits(String(b.From ?? "")))) {
+    const r = await fetch(`${env("DEV_URL")}/daily/dialin`, { method: "POST", body: raw, headers: { "content-type": "application/json", "x-pinless-timestamp": ts, "x-pinless-signature": sig }, signal: AbortSignal.timeout(6000) }).catch((e) => (console.error(`dev forward: ${e.message}`), null));
+    return c.json({ ok: !!r?.ok }, r?.ok ? 200 : 502);
+  }
+  const r = await fetch(`${AGENT}/daily/dialin`, { method: "POST", headers: { "content-type": "application/json", "x-voice-secret": SECRET }, body: raw, signal: AbortSignal.timeout(6000) }).catch((e) => (console.error("voice agent:", e.message), null));
+  return c.json({ ok: !!r?.ok }, r?.ok ? 200 : 502);
 });
 
 // Google sign-in (Composio). The browser comes here directly; the signed token and state are the proof.
@@ -368,4 +388,4 @@ app.notFound((c) => c.json({}, 404));
 app.onError((e, c) => c.json({ error: e instanceof Error ? e.message : "Failed." }, 500));
 
 const PORT = Number(env("PORT", "8787"));
-serve({ fetch: app.fetch, port: PORT }, () => console.log(`agent server on :${PORT}, phone line ${SIP ? "on" : "off"}, WhatsApp ${env("META_PHONE_ID") ? "on" : "off"}`));
+serve({ fetch: app.fetch, port: PORT }, () => console.log(`agent server on :${PORT}, phone line ${SIP ? "SIP" : ""}${SIP && DAILY ? " + " : ""}${DAILY ? "Daily" : ""}${PHONE ? "" : "off"}, WhatsApp ${env("META_PHONE_ID") ? "on" : "off"}`));
