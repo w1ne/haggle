@@ -21,6 +21,7 @@ flowchart LR
   end
   meta[Meta WhatsApp Cloud API]
   twilio[Twilio phone line]
+  bridge[bridge/ haggle-bridge<br/>Rust phone bridge,<br/>not deployed yet]
   flash[Gemini Flash<br/>text, search, documents]
   live[Gemini Live<br/>speech]
 
@@ -32,6 +33,8 @@ flowchart LR
   bot -- brief and tool calls --> srv
   bot <-- call audio, WebRTC --> meta
   twilio -. audio .-> srv
+  twilio -. audio .-> bridge
+  bridge -.-> live
   srv -- /api/audit, /api/reply --> web
   web --> flash
   srv --> flash
