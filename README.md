@@ -69,6 +69,7 @@ flowchart LR
   end
   meta[Meta WhatsApp Cloud API]
   sip[Zadarma SIP phone line]
+  daily[Daily phone number<br/>+1 209 593 2469]
   mail[Cloudflare Email Routing<br/>bills+id@pariti.co]
   flash[Gemini Flash<br/>text, search, documents]
   live[Gemini Live<br/>speech]
@@ -76,6 +77,8 @@ flowchart LR
   user -- browser --> web
   user -- WhatsApp chat and call --> meta
   user -- phone call --> sip
+  user -- phone call --> daily
+  daily -- dial-in webhook /daily/dialin --> srv
   user -- forwarded bill --> mail
   mail -- email handler, web/worker.ts --> web
   web -- /email --> srv
@@ -84,6 +87,7 @@ flowchart LR
   bot -- brief and tool calls --> srv
   bot <-- call audio, WebRTC --> meta
   sip -- audio --> bot
+  daily -- audio, Daily room --> bot
   srv -- /api/audit, /api/reply --> web
   web --> flash
   srv --> flash
@@ -99,7 +103,7 @@ There are five ways in, and one agent behind them.
 | Website | The landing page's buttons say "Chat with Pariti on WhatsApp" (`/wa` opens wa.me with Pariti's number and "Hi Pariti!"). "Talk to Pariti" (`app/talk.tsx`) is not on it at the moment. |
 | WhatsApp chat | Meta posts each message to `voice/server.ts` (`/meta`). An agent with tools decides what to do and answers in the chat. |
 | WhatsApp call | Meta posts the caller's WebRTC offer. The server forwards it to `voice/agent/bot.py`, which answers the call and runs Gemini Live. |
-| Phone call | The Zadarma SIP line rings `voice/agent/bot.py` (Pipecat), the same voice agent as WhatsApp calls. |
+| Phone call | The Zadarma SIP line rings `voice/agent/bot.py` (Pipecat), the same voice agent as WhatsApp calls. Calls to the Daily number (+1 209 593 2469) reach the server as Daily's dial-in webhook (`/daily/dialin`); the voice agent opens a Daily room, Daily puts the held call into it, and the same conversation runs. |
 | Email | Bills forwarded to the person's own `bills+<id>@pariti.co` reach the website Worker's `email()` handler (`web/worker.ts`), which posts the raw message to the server (`/email`). The server parses it (postal-mime), feeds PDFs and pictures to the document check and tells the person on WhatsApp. |
 
 ### The parts
@@ -129,6 +133,10 @@ There are five ways in, and one agent behind them.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
   - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Pariti call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
+- Daily phone number (daily.co, `DAILY_API_KEY`, `DAILY_PHONE_NUMBER`): a US number bought from Daily, answered and dialled through Pipecat's Daily transport, one private Daily room per call (deleted when the call ends, which hangs up the phone).
+  - Calls in: Daily's pinless dial-in posts the caller's number and the held call's ids to `/daily/dialin`. The server checks the `X-Pinless-Signature` HMAC (secret derived from `DAILY_API_KEY`, or `DAILY_DIALIN_HMAC`), passes tester callers (`DEV_NUMBERS`) to dev, and hands the call to the voice agent. It fetches the caller's brief, creates the room, joins, and Pipecat puts the call through (`pinlessCallUpdate`). Same brief, tools and hang-up transcript as SIP and WhatsApp calls.
+  - Calls out: `/dial` with `via: phone` uses Daily when there is no SIP account or `CALL_VIA=daily`: a room with dial-out on, then `start_dialout` to the number with our number as caller ID; the agent speaks once they answer. Daily rings only US and Canada numbers until Daily turns on international dial-out for the account; a refused call is reported back, and the person hears about it on WhatsApp.
+  - `voice/agent/daily_setup.py`: shows our numbers and the dial-in config, lists and buys numbers, and points the number's dial-in at a URL. Changes need `--yes`.
 - `bridge/`: an earlier Rust phone bridge for Twilio, not used. See `bridge/README.md`.
 - Settings page (`web/app/settings`): write “settings” to Pariti on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Pariti remembers and the conversation, forgets single facts or deletes everything.
 - Website account (`web/app/app`, Clerk): the WhatsApp number is the account. On first contact the server finds or creates a Clerk user for the number (Backend API, `external_id` = the phone digits, placeholder email `<digits>@whatsapp.pariti.co`, no password). Writing “dashboard” (or the agent's `send_dashboard_link` tool) sends a Clerk sign-in token as `/app/welcome?ticket=…`, which signs them in (`signIn.ticket`) and opens `/app`. The website sends the Clerk user id with `VOICE_SECRET`; the server reads the number from the user's `external_id`. There is no sign-in form: `/app` asks anyone else to message Pariti. Deleting everything also deletes the Clerk user. The server needs `CLERK_SECRET_KEY`.
@@ -166,12 +174,21 @@ Agent, on a server with a public address:
 
 ```
 cd voice
-cp .env.example .env         # Meta, Gemini, SIP and Composio settings, PUBLIC_URL, VOICE_SECRET
+cp .env.example .env         # Meta, Gemini, SIP, Daily and Composio settings, PUBLIC_URL, VOICE_SECRET
 docker compose up -d                    # images built from main by GitHub Actions
 docker compose --profile caddy up -d    # also serve HTTPS with Caddy: set PUBLIC_HOST, needs free ports 80/443
 ```
 
 Point the Meta app's webhook at `PUBLIC_URL/meta` and subscribe to `messages` and `calls`. Set the website's `VOICE_URL` secret to `PUBLIC_URL`.
+
+Daily number: with `DAILY_API_KEY` and `DAILY_PHONE_NUMBER` in `.env`, send calls to the number to this server (one URL per number; dev first, then production):
+
+```
+cd voice/agent
+python3 daily_setup.py show                                                   # our numbers and where calls go
+python3 daily_setup.py dialin https://pariti.162-19-181-210.sslip.io/daily/dialin          # dry run
+python3 daily_setup.py dialin https://pariti.162-19-181-210.sslip.io/daily/dialin --yes
+```
 
 Email in: in Cloudflare, pariti.co → Email Routing → Settings: turn on Subaddressing; Routing rules → Custom address `bills@pariti.co` → action "Send to a Worker" → `haggle`. Then `bills+<anything>@pariti.co` reaches the Worker's `email()` handler.
 
