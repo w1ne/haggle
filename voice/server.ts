@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Hono, type MiddlewareHandler } from "hono";
 import { serve } from "@hono/node-server";
 import { PLAIN } from "./plain.ts";
-import { NEGOTIATION_OUTCOME, callInstructions, type Negotiation } from "./negotiator.ts";
+import { NEGOTIATION_OUTCOME, callInstructions, type Negotiation } from "../web/lib/negotiator.ts";
 import { VOICES, account, callEnded, composioEvent, verifyComposio, webCallEnded, changeAccount, digits, disconnectGoogle, googleOn, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
 import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaFailures, metaMessages, metaSend, metaSigned, token, whatsapp } from "./whatsapp.ts";
 
@@ -24,7 +24,7 @@ type Brief = {
   context?: string; // what we already found in this customer's document
   language?: string;
   memory?: string; // what we know about this person from earlier chats and calls
-  negotiation?: Negotiation; // a call to a telecom provider: see negotiator.ts
+  negotiation?: Negotiation; // a call to a telecom provider: see web/lib/negotiator.ts
 };
 
 const hungarian = (n: string) => digits(n).startsWith("36");

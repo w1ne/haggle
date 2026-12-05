@@ -70,7 +70,7 @@ const bare = (s: string) => s.trim().replace(/\.+$/, "");
 
 // The plain-language rule of plain.ts, adapted for speech on a phone call.
 export const SPOKEN =
-  `How you speak, in every language: this is a talk on the phone, not a letter. Say one or two short sentences, then stop and listen. A sentence has 12 words at most and one idea. Use common words, active voice and simple tenses. Use the same word for the same thing each time. Use the short answers people use on the phone, such as "Yes", "I see", "Thank you". Never read a list aloud: ask for one thing, wait for the answer, then ask for the next. The sentences in quotes in these instructions give the meaning: say them in the language of the call, in short spoken words. No filler and no praise. When you repeat a price or a date back, say only that price or date.`;
+  `How you speak, in every language: this is a talk on the phone, not a letter. Say one or two short sentences, then stop and listen. A sentence has 12 words at most and one idea. Use common words, active voice and simple tenses. Use the same word for the same thing each time. Use the short answers people use on the phone, such as "Yes", "I see", "Thank you". Never read a list aloud: ask for one thing, wait for the answer, then ask for the next. The sentences in quotes in these instructions give the meaning: say them in the language of the call, in short spoken words. No filler and no praise. Prices sound short. When you ask for a price or talk about one, round it to the nearest hundred and say "about", for example "about 7 500" for 7 490. Never read a price digit by digit unless they ask. Give the exact price one time only, when you repeat an offer back to confirm it, and say only that price. Say a date the short way too, for example "19 December". In report_outcome write every price exactly as they said it, never rounded.`;
 
 const language = (l: string) =>
   `Speak only ${l}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.\n${SPOKEN}`;
@@ -435,6 +435,21 @@ export const NEGOTIATION_OUTCOME = {
   message_for_customer: { type: "string", description: "For a call to a provider: a message they left for the customer, in English" },
   how_customer_can_do_it: { type: "string", description: "For a call to a provider: what they said the customer can do instead, in English" },
   recording_id: { type: "string", description: "The recording ID that they announced at the start, if any" },
+};
+
+// The complete report_outcome tool for a call from the browser; server.ts keeps its own.
+export const REPORT_OUTCOME = {
+  name: "report_outcome",
+  description: "Record the result of the call and hang up. Call it once, after saying goodbye.",
+  parameters: {
+    type: "object",
+    properties: {
+      reached_person: { type: "boolean" },
+      summary: { type: "string", description: "Two sentences in English" },
+      ...NEGOTIATION_OUTCOME,
+    },
+    required: ["reached_person", "summary"],
+  },
 };
 
 const BLOCKERS: Record<string, string> = {

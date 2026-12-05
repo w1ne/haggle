@@ -180,6 +180,34 @@ export function money(x: Extraction, a: Audit): Money {
   };
 }
 
+// What a telecom contract says, for a call to the provider (the /talk page). Only what is printed.
+export const ContractFacts = z.object({
+  customer: z.string().describe("The customer's name"),
+  provider: z.string().describe("The company that provides the service"),
+  service: z.string().describe('The service in a few words, for example "home internet"'),
+  plan: z.string().optional().describe("The plan name"),
+  monthly: z.number().describe("What the customer pays each month, all in"),
+  currency: z.string(),
+  detail: z.string().optional().describe("Speed or data, for example 500 Mbit/s"),
+  loyalty: z.string().optional().describe('The state of the fixed term in words, for example "ended on 1 March 2026"'),
+  customerNumber: z.string().optional(),
+  address: z.string().optional().describe("The service address"),
+  since: z.string().optional().describe("Customer since"),
+  offers: z
+    .array(
+      z.object({
+        company: z.string(),
+        plan: z.string(),
+        monthly: z.number(),
+        currency: z.string(),
+        terms: z.string().optional(),
+        where: z.string().describe("Where in the document this price is printed"),
+      }),
+    )
+    .describe("Prices that the document itself names for this service and that are lower or different from what the customer pays, for example a plan the provider named as most favourable"),
+});
+export type ContractFacts = z.infer<typeof ContractFacts>;
+
 export type StreamEvent =
   | { t: "step"; label: string }
   | { t: "search"; query: string }

@@ -1,6 +1,6 @@
 // Sample calls for the rehearsal runner. Invented people, prices and addresses only.
 
-import { RULES_HU, type CallBrief, type Now, type Plan, type PlanInput } from "../negotiator.ts";
+import { RULES_HU, type CallBrief, type Now, type Plan, type PlanInput } from "../../web/lib/negotiator.ts";
 
 export type Expect = {
   blocker?: string; // a missing blocker counts as "none"

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PLAIN } from "../plain.ts";
-import { SPOKEN, callInstructions, checkOutcome, checkPlan, outcomeInstructions, planInstructions, offersText, type CallBrief, type Negotiation, type Plan, type PlanInput } from "../negotiator.ts";
+import { SPOKEN, callInstructions, checkOutcome, checkPlan, outcomeInstructions, planInstructions, offersText, type CallBrief, type Negotiation, type Plan, type PlanInput } from "../../web/lib/negotiator.ts";
 
 const plan: Plan = {
   goal: { ask: "The price Yettel gives new customers for the same plan", price: 7490, currency: "HUF", source: "https://example.com/yettel" },
