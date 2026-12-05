@@ -4,6 +4,7 @@
 //
 // It only ever writes to the customer. Written messages to the other side are sent by the customer.
 
+import { PLAIN } from "./plain.ts";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -22,6 +23,7 @@ type Chat = {
   sent?: string;
   review?: ReplyReview;
   busy?: boolean;
+  memory?: string[]; // lasting facts about this person, kept across chats and calls
 };
 // Chats survive a restart: kept in a small local file (documents waiting to be checked are not).
 const STORE = env("CHATS_FILE", new URL("./.data/chats.json", import.meta.url).pathname);
@@ -60,7 +62,18 @@ export function voiceContext(from: string) {
   ].join("\n");
 }
 
+export const memoryOf = (from: string) => (chats.get(key(from))?.memory ?? []).join("\n");
+function remember(k: string, fact: string) {
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  c.memory = [...(c.memory ?? []), fact.slice(0, 300)].slice(-40);
+  save();
+  return "Remembered.";
+}
+const REMEMBER = "Keep one lasting fact about this person for future chats and calls: their name, what they rent or buy, who the other side is, what they want, how they like to be spoken to. One short sentence. Not for amounts from a document.";
+
 export const VOICE_TOOLS = [
+  { name: "remember", description: REMEMBER, parameters: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
   {
     name: "send_to_chat",
     description: "Send the customer a WhatsApp message in their chat with you, for anything better read than heard: a short list, a summary, next steps.",
@@ -76,6 +89,7 @@ export const VOICE_TOOLS = [
 export async function voiceAct(from: string, name: string, args: any, send: Send) {
   const k = key(from);
   const c = chats.get(k);
+  if (name === "remember") return remember(k, String(args?.fact ?? ""));
   if (name === "send_to_chat") {
     await send(k, String(args?.text ?? ""));
     return "Sent.";
@@ -259,6 +273,7 @@ export type Phone = {
 };
 
 const TOOLS = [
+  { name: "remember", description: REMEMBER, input_schema: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
   {
     name: "check_document",
     description:
@@ -297,19 +312,21 @@ const TOOLS = [
 
 const SYSTEM = `You are Haggle, an AI agent that lives in WhatsApp and negotiates contracts and quotes for the person writing to you. They send a document before signing or paying; you find what it really costs, then get it changed.
 
+Many people write to you; each chat is one person and you keep a memory of each. Use remember whenever you learn a lasting fact about them, without saying so.
+
 You act through your tools. Decide yourself which to use; do not ask permission for reading or checking. Ask first only before phoning anyone.
 - A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
 - They want to push back in writing: message_for_other_side.
 - They forward what the other side answered: read_their_reply with that text.
 - They want to talk: tell them to tap the call button at the top of this chat, which reaches you by voice. If that fails, call_customer rings their phone. They want you to phone the other side: call_other_side, once you have the number and their name.
 
-Write like a person on WhatsApp: short, in the customer's language, no headings. Use simple words and short sentences that a person with no legal or business training understands at first read. No legal jargon; if a legal term is unavoidable, explain it in a few plain words. *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
+Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
 
-async function claude(messages: unknown[]) {
+async function claude(messages: unknown[], memory = "") {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": env("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: env("AGENT_MODEL", "claude-opus-5-5"), max_tokens: 1500, system: SYSTEM, tools: TOOLS, messages }),
+    body: JSON.stringify({ model: env("AGENT_MODEL", "claude-opus-5-5"), max_tokens: 1500, system: SYSTEM + (memory ? `\n\nWhat you remember about this person from before:\n${memory}` : ""), tools: TOOLS, messages }),
   });
   const body = (await res.json()) as { content?: any[]; stop_reason?: string; error?: { message: string } };
   if (!res.ok || !body.content) throw new Error(body.error?.message ?? "The agent is not reachable right now.");
@@ -340,7 +357,7 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
 
     c.history.push({ role: "user", content: text || "(empty message)" });
     for (let step = 0; step < 6; step++) {
-      const r = await claude(c.history.slice(-30));
+      const r = await claude(c.history.slice(-30), (c.memory ?? []).join("\n"));
       c.history.push({ role: "assistant", content: r.content });
       for (const b of r.content) if (b.type === "text" && b.text.trim()) await send(from, b.text.trim());
       if (r.stop_reason !== "tool_use") break;
@@ -366,6 +383,7 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
 }
 
 async function act(c: Chat, name: string, input: any, from: string, send: Send, phone?: Phone) {
+  if (name === "remember") return remember(from, String(input?.fact ?? ""));
   const number = "+" + from.replace(/\D/g, "");
   if (name === "check_document") {
     if (!c.files?.length && !c.pasted) return "FAILED: no document yet. Ask the customer to send a photo, a PDF or the text.";

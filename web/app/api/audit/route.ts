@@ -1,3 +1,4 @@
+import { PLAIN } from "@/lib/plain";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { Audit, Extraction, type StreamEvent } from "@/lib/schema";
@@ -131,7 +132,7 @@ export async function POST(req: Request) {
                 (isContract
                   ? `This is an unsigned contract. Flag every clause worth changing under termFlags, most valuable first: quote it, say what it can cost, what to ask for, the replacement wording and a fallback. Where the cost follows from figures in the document, fill 'now' and 'asked' with the per-payment amount and how many times it is paid; do not multiply or add them up. Count each charge once: if a fee is flagged as a term, mark its priced line 'fair' so it is not counted twice. Leave competitors empty unless switching provider is realistic. The counter-offer is one message to the other side listing the requested changes in order. `
                   : "") +
-                `Everything the customer reads (headline, risks, asks, reasons, leverage) must be in simple language. Use simple words and short sentences that a person with no legal or business training understands at first read. No legal jargon; if a legal term is unavoidable, explain it in a few plain words. Messages to the other side stay polite and precise, but also plain.\n` +
+                `Everything the customer reads (headline, risks, asks, reasons, leverage) must be in simple language. ${PLAIN} Messages to the other side stay polite and precise, but also plain.\n` +
                 `Give a verdict for every extracted line, by index. Only give a fair range you can back with the notes or with well-known market prices; otherwise use "unclear" with nulls. Do not add up totals: the app does the arithmetic. ` +
                 `Write the counter-offer to the current vendor and the request for quotes to competitors as the customer would send them: polite, specific, short, in ${extraction.language}, asking for a written all-in price. Never invent facts, competing offers or deadlines. ` +
                 `List only competitors that appear in the research notes.`,

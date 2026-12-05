@@ -10,8 +10,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { PLAIN } from "./plain.ts";
 import { whatsappCall } from "./wacall.ts";
-import { VOICE_TOOLS, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICE_TOOLS, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -25,6 +26,7 @@ type Brief = { to: string; customer: string; job: string; email?: string; bestOf
   asks?: string[]; // contract changes to ask for; when set, the call is about terms, not a price
   inbound?: boolean; // the customer rang us: listen to what they need instead of calling a business
   context?: string; // what we already found in this customer's document
+  memory?: string; // what we know about this person from earlier chats and calls
   chat?: boolean; // the call can also write into the customer's WhatsApp chat
 };
 type Line = { who: "agent" | "them"; text: string };
@@ -32,11 +34,16 @@ type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; ou
 const calls = new Map<string, Call>();
 const rang: { to: string; at: number }[] = []; // calls we placed on request in the last hour
 
+// You speak first, so pick the opening language from the caller's country code, then follow the caller.
+const opening = (number: string) =>
+  `You speak Hungarian and English fluently, and other languages well. Open in ${number.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English"}. If the caller answers in another language, switch to it at once and stay in it.`;
+
 function instructions(b: Brief) {
   if (b.inbound && b.context)
     return [
       `You are Haggle, an AI agent that negotiates contracts and quotes for people. A customer you already work with in WhatsApp has just called you.`,
-      `Speak the language the caller speaks, in short warm sentences, one question at a time. Use simple everyday words, no legal or business jargon. Open by saying you are Haggle and that you have their document in front of you.`,
+      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} Open by saying you are Haggle and that you have their document in front of you.`,
+      b.memory ? `What you remember about this person:\n${b.memory}` : ``,
       `What you found in their document:\n${b.context}`,
       `Say the main point in one sentence, then ask what they want to go through. Explain any clause in plain words, say what to ask for and what to settle for. If they want, play the other side so they can practise, then tell them how they did.`,
       `Use only the amounts given above; never work out new ones. Never give legal advice and never promise a result.`,
@@ -46,8 +53,9 @@ function instructions(b: Brief) {
   if (b.inbound)
     return [
       `You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
-      `Speak the language the caller speaks, in short warm sentences, one question at a time. Use simple everyday words, no legal or business jargon. In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
-      `You can write into their WhatsApp chat with send_to_chat if something is better read than heard.`,
+      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
+      b.memory ? `You have spoken with this person before. What you remember:\n${b.memory}\nGreet them as someone you know and do not ask again for what you already know.` : ``,
+      `You can write into their WhatsApp chat with send_to_chat if something is better read than heard. Use remember to keep any lasting fact about them: their name, what they are signing, what they want.`,
       `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
       `Then ask them to send a photo or PDF of the document in this WhatsApp chat, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.`,
       `Never give legal advice and never promise a result. Do not invent facts about their document: you have not seen it yet.`,
@@ -330,7 +338,7 @@ const server = createServer(async (req, res) => {
           for (const call of ch.value?.calls ?? [])
             whatsappCall(call, (from, hooks) =>
               gemini(
-                { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from) },
+                { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from), memory: memoryOf(from) },
                 {
                   play: hooks.play,
                   clear: hooks.clear,
