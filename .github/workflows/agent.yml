@@ -9,10 +9,17 @@ permissions:
   contents: read
   packages: write
 jobs:
+  # The two images build at the same time, each reusing unchanged layers from the last build.
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { name: server, context: ., file: voice/Dockerfile }
+          - { name: agent, context: voice/agent, file: voice/agent/Dockerfile }
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -20,12 +27,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: voice/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           push: true
-          tags: ghcr.io/w1ne/pariti-server:${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: voice/agent
-          push: true
-          tags: ghcr.io/w1ne/pariti-agent:${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          tags: ghcr.io/w1ne/pariti-${{ matrix.name }}:${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
