@@ -3,12 +3,8 @@
 
 export const WHATSAPP = "15556530920";
 
-export function waHref(fix = "") {
-  const text = fix.trim()
-    ? `Hi Pariti, I want to fix ${fix.trim()}.`
-    : "Hi Pariti, I want to check my contracts.";
-  return `https://wa.me/${WHATSAPP}?text=${encodeURIComponent(text)}`;
-}
+export const waHref = () =>
+  `https://wa.me/${WHATSAPP}?text=${encodeURIComponent("Hi Pariti, I want to lower my bill.")}`;
 
 /** 9990 → "9 990 Ft", with non-breaking spaces so a price never splits across lines. */
 export function ft(n: number) {
@@ -55,33 +51,3 @@ export const OPTIONS: Option[] = [
     cons: "Switching takes a few days",
   },
 ];
-
-export const bestWon = Math.min(...OPTIONS.map((o) => o.price));
-
-/* The "your contracts" card in the hero: one person's contracts, all illustrative. */
-
-export type ContractState = "act" | "soon" | "ok";
-export type Contract = {
-  name: string;
-  kind: string;
-  cost: string;
-  note: string;
-  doing: string;
-  state: ContractState;
-  /** Money a year Pariti can save on it. */
-  saves?: number;
-  /** Money the person is owed. */
-  owed?: number;
-};
-
-export const CONTRACTS: Contract[] = [
-  { name: DEMO.provider, kind: "Mobile, 20 GB", cost: `${ft(DEMO.before)} / mo`, note: `Overpaying by ${ft(DEMO.before - OPTIONS[0].price)} a month`, doing: "Calling for you", state: "act", saves: yearlySaving(DEMO.before, OPTIONS[0].price) },
-  { name: "Streaming bundle", kind: "Subscription", cost: `${ft(3490)} / mo`, note: "Not opened in 2 months", doing: "Cancel it?", state: "act", saves: 3490 * 12 },
-  { name: "Webshop redesign", kind: "Freelance client", cost: ft(850000), note: "Invoice 21 days late", doing: "Reminder drafted", state: "act", owed: 850000 },
-  { name: "Gym membership", kind: "Subscription", cost: `${ft(12900)} / mo`, note: "Renews 1 January", doing: "Notice due 15 Dec", state: "soon" },
-  { name: "Telekom", kind: "Home internet", cost: `${ft(12990)} / mo`, note: "Loyalty ends 14 March", doing: "Reminder set", state: "soon" },
-  { name: "Car insurance", kind: "Insurance", cost: `${ft(7200)} / mo`, note: "Fair price for your car", doing: "Nothing to do", state: "ok" },
-];
-
-export const yearlyToSave = CONTRACTS.reduce((s, c) => s + (c.saves ?? 0), 0);
-export const owedTotal = CONTRACTS.reduce((s, c) => s + (c.owed ?? 0), 0);
