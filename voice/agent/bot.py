@@ -99,7 +99,7 @@ def gemini_for(brief: dict) -> "Gemini":
 
 
 async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSession, hang_up, started=None,
-                   greet_on="on_client_connected", stop: asyncio.Event | None = None):
+                   greet_on="on_client_connected", stop: asyncio.Event | None = None, log_transcript=False):
     """Run one conversation on any transport: the call's audio <-> Gemini Live, tools via the server.
     The agent starts speaking on `greet_on`; setting `stop` ends the call."""
     ref = brief.get("ref")
@@ -145,7 +145,10 @@ async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSess
         if watcher:
             watcher.cancel()
         # Whoever hung up: the server saves the call into the person's memory and chat.
-        body = {"from": caller, "name": "call_ended", "args": {"transcript": transcript(context)}, "ref": ref}
+        text = transcript(context)
+        if log_transcript:
+            logger.info("daily call transcript: " + (text.replace("\n", " | ") or "(nothing said)"))
+        body = {"from": caller, "name": "call_ended", "args": {"transcript": text}, "ref": ref}
         try:
             async with http.post(f"{SERVER}/voice/tool", json=body, headers=SECRET):
                 pass
@@ -273,6 +276,12 @@ async def sip_dial(brief: dict, http: aiohttp.ClientSession, failed):
 
 # ---- Ordinary phone calls through our Daily (daily.co) number: one Daily room per call, the phone joins it.
 DAILY_API = os.environ.get("DAILY_API_URL", "https://api.daily.co/v1")
+MIN_CALL_SECS = float(os.environ.get("DAILY_MIN_CALL_SECS", "60"))
+# Calls to our Daily number may come from machines, such as Meta's call that reads a WhatsApp verification code.
+AUTOMATED = (
+    "If the caller is a recording or an automated voice (for example one reading out a verification code), "
+    "do not talk over it and do not end the call: stay silent and listen until it has finished."
+)
 _caller_id: dict[str, str | None] = {}
 
 
@@ -306,6 +315,7 @@ async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup
         DailyParams(api_key=os.environ["DAILY_API_KEY"], api_url=DAILY_API, audio_in_enabled=True, audio_out_enabled=True),
     )
     stop = asyncio.Event()
+    begun = time.monotonic()
     dialin = kw.pop("dialin", None)
     if dialin:
         # Put the held call through once the room's SIP endpoint is ready. Pipecat 1.17 sends the whole
@@ -321,6 +331,9 @@ async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup
                     stop.set()
 
     async def hang_up():
+        # Stay on the line for at least a minute: an automated caller (Meta reading a verification code)
+        # repeats itself, and an early report_outcome must not cut it off.
+        await asyncio.sleep(max(0.0, MIN_CALL_SECS - (time.monotonic() - begun)))
         stop.set()
 
     if setup:
@@ -361,7 +374,8 @@ async def daily_answer(call: dict, http: aiohttp.ClientSession):
         daily_room(http, sip=DailyRoomSipParams(display_name=caller or "caller", sip_mode="dial-in", num_endpoints=1)),
     )
     logger.info(f"Daily call from {caller[:5]}…")
-    await daily_call(http, url, token, caller, brief, dialin=call)
+    brief = {**brief, "instructions": f"{brief['instructions']}\n{AUTOMATED}"}
+    await daily_call(http, url, token, caller, brief, dialin=call, log_transcript=True)
 
 
 async def daily_dial(brief: dict, http: aiohttp.ClientSession, failed):
