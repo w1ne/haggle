@@ -65,6 +65,8 @@ export const num = (n: number) => {
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g, " ") + (part ? `.${part}` : "");
 };
 const bare = (s: string) => s.trim().replace(/\.+$/, "");
+// The monthly price as said aloud: to the nearest hundred from 1000 up, else to the nearest whole number.
+const spokenPrice = (n: number) => num(n >= 1000 ? Math.round(n / 100) * 100 : Math.round(n));
 
 // ---- Shared pieces
 
@@ -236,7 +238,10 @@ function current(b: CallBrief, n: Negotiation) {
     ``,
     `Opening, in two turns.`,
     `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call and do not say the name ${c} in this turn.`,
-    `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences that you call for ${c}${n.permission ? ", with a signed permission" : ""}, about the ${n.service} contract. Then say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.`,
+    `Turn 2, only after they confirmed that this is ${n.company}. Say why you call, in plain words and three short sentences: ${c} is their customer${n.permission ? " and gave you a signed permission" : ""}; ${c} has ${n.now.plan || n.service} and pays about ${spokenPrice(n.now.monthly)} ${n.now.currency} each month; ${c} wants a lower price. Then stop and wait.`,
+    `Turn 3. Say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.`,
+    `Whenever they ask why you call, or do not understand you, give the reason in one sentence: ${c} wants a lower price for ${n.service}. Then ask your question again in simpler words.`,
+    `Always say the name ${c}, never "he", "she", "her" or "his".`,
     `If they ask who you are or who you call for before they confirmed the company, say again that you are Pariti, an AI assistant, and that you call the customer service of ${n.company}. Do not say the name ${c}. If this is not ${n.company}, follow "A private person answers, or the wrong company".`,
     `Before your first request, say one time that any change needs the approval of ${c}.`,
     ``,
@@ -247,7 +252,7 @@ function current(b: CallBrief, n: Negotiation) {
     ...BEHAVE,
     ``,
     `The call has four steps. Do not skip a step.`,
-    `Step 1, learn. Before any request, ask the questions from the plan. If an answer is short, repeat their last few words as a question and wait.`,
+    `Step 1, learn. Before any request, ask the questions from the plan. Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price. If an answer is short, repeat their last few words as a question and wait.`,
     `Step 2, ask. Make one request at a time, in the order of the plan. Tie each request to a fact from the plan that they accept, not to what ${c} wants.`,
     `Step 3, after a no. A no starts this step. It does not end the call. Do these in order, one in each turn:`,
     `a. Say their reason back. Then ask: "What would make a lower price possible?"`,
@@ -330,7 +335,7 @@ export function planInstructions(i: PlanInput) {
     `- brings: what the customer brings: years as a customer, services held, payment history. Only what the facts say.`,
     `- trades: accepts is what the customer said they accept, for example a new loyalty period. keeps is what they will not give up.`,
     `- theirWants: what ${i.company} probably wants. This part is a guess.`,
-    `- questions: at most three questions to ask before any request.`,
+    `- questions: at most three questions to ask before any request. Each question is concrete, names the plan or the service, and a call-centre employee can answer it in one sentence. For example: "What is the lowest price you have today for this plan for a customer whose loyalty period is over?"`,
     `- requests: the requests in order, the smallest step first.`,
     `- stop: when to stop. The goal is reached, or two refusals with a reason.`,
     `- mustNotSay: what the caller must not say: the limit of the customer, and anything that is not in the facts.`,

@@ -72,9 +72,9 @@ test("current needs a plan", () => {
 test("current claims a permission only when there is one", () => {
   const without = callInstructions({ ...base, negotiation: current });
   const withIt = callInstructions({ ...base, negotiation: { ...current, permission: true } });
-  assert.ok(!without.includes(", with a signed permission"));
+  assert.ok(!without.includes(" and gave you a signed permission"));
   assert.ok(without.includes("Say that you have no document with you. Ask how Zsofia Varga-Test can give permission."));
-  assert.ok(withIt.includes("that you call for Zsofia Varga-Test, with a signed permission, about the home internet contract."));
+  assert.ok(withIt.includes("Zsofia Varga-Test is their customer and gave you a signed permission; Zsofia Varga-Test has Quasar Home 777"));
   assert.ok(withIt.includes("Say that Zsofia Varga-Test signed it and ask where to send it."));
 });
 
@@ -83,7 +83,11 @@ test("current has the plan, the leverage, the identity, the email and the four s
   for (const s of [
     "You are Pariti, an AI assistant on a phone call. You call Zorbatel for its customer Zsofia Varga-Test.",
     'Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this Zorbatel?" Then stop and wait for the answer. Say nothing about why you call and do not say the name Zsofia Varga-Test in this turn.',
-    "Turn 2, only after they confirmed that this is Zorbatel. Say in two short sentences that you call for Zsofia Varga-Test, about the home internet contract. Then say that you take written notes of the call, and ask if you may ask a few questions.",
+    "Turn 2, only after they confirmed that this is Zorbatel. Say why you call, in plain words and three short sentences: Zsofia Varga-Test is their customer; Zsofia Varga-Test has Quasar Home 777 and pays about 10 000 HUF each month; Zsofia Varga-Test wants a lower price. Then stop and wait.",
+    "Turn 3. Say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.",
+    "Whenever they ask why you call, or do not understand you, give the reason in one sentence: Zsofia Varga-Test wants a lower price for home internet. Then ask your question again in simpler words.",
+    'Always say the name Zsofia Varga-Test, never "he", "she", "her" or "his".',
+    "Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price.",
     "Before your first request, say one time that any change needs the approval of Zsofia Varga-Test.",
     'Say: "I call for Zsofia Varga-Test. No other person is on this call. I can take a message for Zsofia Varga-Test."',
     "you call the customer service of Zorbatel. Do not say the name Zsofia Varga-Test.",
