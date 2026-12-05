@@ -22,9 +22,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Pariti: every contract you signed, handled",
+  title: "Pariti: we negotiate your bills down",
   description:
-    "Forward your bills, subscriptions and contracts to Pariti on WhatsApp. It watches every renewal, negotiates better prices, flags bad clauses and chases what you are owed.",
+    "Send your bill on WhatsApp. Pariti calls your provider and its rivals, and brings back a better price.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

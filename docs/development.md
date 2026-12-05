@@ -19,7 +19,7 @@ In GitHub Codespaces: Code → Codespaces → Create codespace. Every key comes 
 
 On a laptop (Node 24, and `uv` for the voice agent): `./dev setup` once. It asks for a Gemini key if none is set (free at https://aistudio.google.com/apikey) and writes `voice/.env` and `web/.env.local`. Those files are not committed.
 
-A local copy never gets the WhatsApp keys, so it cannot answer the real WhatsApp number. `DEV_WHATSAPP=1 ./dev setup` copies them on purpose; do it only when production is not using the same number for the test.
+A local copy never gets the WhatsApp and phone-line keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`), so it cannot answer the real number. `DEV_WHATSAPP=1 ./dev setup` copies them on purpose; do it only when production is not using the same number for the test.
 
 ## Dev (shared test copy)
 
