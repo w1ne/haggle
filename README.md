@@ -1,64 +1,112 @@
 # Haggle
 
-Drop a quote, bill or contract. The agent audits it line by line, drafts a counter-offer and requests to competing vendors, and reads their replies. You approve every message.
+An AI agent that negotiates contracts and quotes for you. Call it or message it on WhatsApp, send the document before you sign or pay, and it finds what each clause really costs, writes the messages to the other side, and reads their answers. You approve every message.
 
 Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
+- Website: https://haggle.shylenkoa.workers.dev
+- WhatsApp: +1 555 653 0920 (Meta test number, only for phones on its allowed list)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  user([Customer])
+  subgraph Cloudflare
+    web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Haggle]
+  end
+  subgraph Server[Always-on server, Docker]
+    srv[voice/server.ts<br/>chat agent, memory, tools]
+    bot[voice/agent/bot.py<br/>Pipecat voice agent]
+  end
+  meta[Meta WhatsApp Cloud API]
+  twilio[Twilio phone line]
+  flash[Gemini Flash<br/>text, search, documents]
+  live[Gemini Live<br/>speech]
+
+  user -- browser --> web
+  user -- WhatsApp chat and call --> meta
+  user -. phone call .-> twilio
+  meta -- webhook /meta --> srv
+  srv -- call events --> bot
+  bot -- brief and tool calls --> srv
+  bot <-- call audio, WebRTC --> meta
+  twilio -. audio .-> srv
+  srv -- /api/audit, /api/reply --> web
+  web --> flash
+  srv --> flash
+  bot --> live
+  web -- voice in the browser --> live
+```
+
+There are four ways in, and one agent behind them.
+
+| Way in | Path |
+|---|---|
+| Website | The page posts the document to `/api/audit`. The result streams back as it is found. |
+| WhatsApp chat | Meta posts each message to `voice/server.ts` (`/meta`). An agent with tools decides what to do and answers in the chat. |
+| WhatsApp call | Meta posts the caller's WebRTC offer. The server forwards it to `voice/agent/bot.py`, which answers the call and runs Gemini Live. |
+| Phone call | Twilio streams the call to `voice/server.ts` (or to the Rust bridge in `bridge/`). Waiting for a phone number. |
+
+### The parts
+
+- `web/`: the site, on Cloudflare Workers.
+  - `app/api/audit/route.ts`: three steps on Gemini Flash. Read the document into a fixed shape, research prices and law with Google Search, then write the verdicts and the messages.
+  - `app/api/reply/route.ts`: reads the other side's answer and writes the next move.
+  - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Haggle". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
+  - `lib/schema.ts`: the data shapes and all arithmetic. The model never adds up money.
+- `voice/server.ts` and `voice/whatsapp.ts`: the chat agent.
+  - A tool loop on Gemini Flash. Tools: `check_document`, `message_for_other_side`, `read_their_reply`, `remember`, `call_customer`, `call_other_side`.
+  - `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
+  - One conversation and one memory for each phone number, kept in a file on a Docker volume.
+- `voice/agent/bot.py`: the voice agent, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
+  - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
+  - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.
+  - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
+- `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
+- `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
+
+### Rules the agent keeps
+
+- Amounts come from code and tool results, never from the model's own arithmetic.
+- It writes to the customer. The customer sends messages to the other side.
+- It says it is an AI at the start of every call.
+- It gives information, not legal advice, and promises no result.
+
 ## Run
+
+Website:
 
 ```
 cd web
-cp .env.example .env.local   # put ANTHROPIC_API_KEY in it
+cp .env.example .env.local   # put GEMINI_API_KEY in it
 npm install
 npm run dev
 ```
 
-## How it works
-
-- `web/app/api/audit/route.ts`: reads the document, researches prices and competitors with web search, writes the audit and the messages. Streams progress to the page.
-- `web/app/api/reply/route.ts`: reads a vendor's reply and drafts the next move.
-- `web/lib/schema.ts`: data shapes and all arithmetic (totals, overpay, score). The model never adds up money.
-- `web/app/page.tsx`: the one screen.
-
-## What is real, what is not yet
-
-- Real: document reading, web price research with sources, the audit, the drafted messages, reply handling.
-- Manual for now: sending (opens your own email with the message filled in) and receiving (you paste the reply).
-- Not built yet: sending and receiving email from the agent's own address.
-- Written, never run on a real call: the phone agent in `voice/` (needs Twilio and a Gemini or OpenAI key).
-
-## Phone agent (`voice/`)
-
-A small server that lets a speech-to-speech model talk on a phone call. Twilio places the call and streams the audio; the server passes it to Gemini Live (default) or OpenAI Realtime and plays the answer back. The agent only asks for prices and never agrees to buy.
+Agent, on a server with a public address:
 
 ```
 cd voice
-cp .env.example .env    # fill in Twilio, model key, PUBLIC_URL, VOICE_SECRET
-npm install
-npm start
-curl -X POST localhost:8787/call -H "x-voice-secret: $VOICE_SECRET" -H "content-type: application/json" \
-  -d '{"to":"+36...","customer":"Anna","job":"Front brake pads for a 2018 Skoda Octavia"}'
-curl localhost:8787/calls/<id>     # transcript and outcome
+cp .env.example .env         # Meta, Gemini and Twilio settings, PUBLIC_URL, VOICE_SECRET
+docker compose up -d --build
 ```
 
-Set `PROVIDER=openai` to switch model, and `CALL_LANGUAGE=English CALL_LANGUAGE_CODE=en-US` to test in English.
+Point the Meta app's webhook at `PUBLIC_URL/meta` and subscribe to `messages` and `calls`. Set the website's `VOICE_URL` secret to `PUBLIC_URL`.
 
-Research behind the choices: `reports/Hungarian voice agent call stack.md`.
+Agent, on a laptop:
 
-## WhatsApp agent
+```
+cd voice && npm install && npm start
+cd voice/agent && uv run --env-file ../.env bot.py
+```
 
-`voice/whatsapp.ts` puts the same agent in a WhatsApp chat: send a contract or quote (photo, PDF, pasted text or a voice note), get the audit, reply `send` for the message to the other side, then forward their answer to get the next round. It only writes to the customer; the customer sends messages to the other side.
+The website deploys from `main` with GitHub Actions. To update the agent: `git pull && cd voice && docker compose up -d --build`.
 
-It runs inside the voice server (`POST /whatsapp`) and needs the Twilio settings in `voice/.env`. Point the Twilio WhatsApp sandbox's "when a message comes in" address at `PUBLIC_URL/whatsapp`. Tested as a simulated conversation against the live site; not yet through Twilio.
+## What is real, what is not yet
 
-The chat is run by an agent with tools, not a script: it decides when to check the document, write the message, read the other side's answer, ring the customer or phone the other side. Amounts always come from the tools, never from the model. It also takes WhatsApp straight from Meta (`/meta`) and, on a Twilio trial, by polling.
-
-The site has a "Talk to Haggle" button (Gemini Live in the browser, `web/app/talk.tsx`) and "get a phone call", which asks the agent server to ring the number.
-
-WhatsApp voice calls to the number are answered by `voice/agent/bot.py`, built on [Pipecat](https://github.com/pipecat-ai/pipecat): its WhatsApp transport takes the call and runs Gemini Live. Start it with `cd voice/agent && uv run --env-file ../.env bot.py`. Instructions, memory and tools stay in `voice/server.ts`, shared with the chat.
-
-Plain-language rules (`voice/plain.ts`, `web/lib/plain.ts`) are adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
-
-## Phone bridge in Rust (`bridge/`)
-
-`bridge/` is a Rust server that replaces the phone call path of `voice/server.ts`: Twilio Media Streams to Gemini Live, with the model session opened while the phone rings. WhatsApp and the OpenAI provider stay in `voice/`. Its tests need no Twilio account and no Gemini key, and a fake phone replaces the call for local runs. Build, run, deploy and Twilio setup: `bridge/README.md`.
+- Real and tested: document reading, web research, the audit, the drafted messages, reply rounds, the chat agent with memory (simulated conversations), sending a WhatsApp message through Meta.
+- Tested only against a stand-in for Meta: answering a WhatsApp call with Pipecat (the caller heard the Hungarian greeting).
+- Not tested by a person yet: a real WhatsApp chat and call, "Talk to Haggle" with a real microphone.
+- Waiting: phone calls. The Twilio account is in identity review and owns no number.
+- Manual: the customer forwards messages to the other side and pastes or forwards the answers.
