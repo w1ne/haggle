@@ -16,7 +16,7 @@ export async function POST(req: Request) {
         {
           role: "user",
           content:
-            `A customer is negotiating this ${extraction.docType}:\n${JSON.stringify(extraction, null, 2)}\n\n` +
+            `Write everything the customer reads in simple language. Use simple words and short sentences that a person with no legal or business training understands at first read. No legal jargon; if a legal term is unavoidable, explain it in a few plain words.\nA customer is negotiating this ${extraction.docType}:\n${JSON.stringify(extraction, null, 2)}\n\n` +
             `${isCurrentVendor ? "The original vendor" : "A competing vendor"}, ${vendor}, was sent:\n${sent}\n\n` +
             `They replied:\n${reply}\n\n` +
             (bestOffer != null
