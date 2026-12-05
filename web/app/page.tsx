@@ -158,7 +158,7 @@ async function cardImage(
   g.fillText(stat[1], 90, 1235);
   g.textAlign = "right";
   g.font = `600 56px ${font}`;
-  g.fillText("haggle", 990, 1235);
+  g.fillText("pariti", 990, 1235);
   return new Promise((ok) => c.toBlob((b) => ok(b!), "image/png"));
 }
 
@@ -401,9 +401,9 @@ export default function Home() {
       audit.headline,
       stat,
     );
-    const file = new File([blob], "haggle.png", { type: "image/png" });
+    const file = new File([blob], "pariti.png", { type: "image/png" });
     const textLine = isContract
-      ? `Haggle found ${audit.termFlags.length} clauses to change in my ${extraction.title.toLowerCase()} before I signed. Check yours: ${window.location.origin}`
+      ? `Pariti found ${audit.termFlags.length} clauses to change in my ${extraction.title.toLowerCase()} before I signed. Check yours: ${window.location.origin}`
       : `My ${extraction.title.toLowerCase()} scored ${m.score}/100 on the rip-off meter. Check yours: ${window.location.origin}`;
     if (navigator.canShare?.({ files: [file] })) {
       await navigator.share({ files: [file], text: textLine }).catch(() => {});
@@ -411,7 +411,7 @@ export default function Home() {
     }
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "haggle.png";
+    a.download = "pariti.png";
     a.click();
     await navigator.clipboard.writeText(textLine).catch(() => {});
     setNote("Image saved, caption copied");
@@ -433,7 +433,7 @@ export default function Home() {
             onClick={reset}
             className="text-lg font-semibold tracking-tight"
           >
-            haggle
+            pariti
           </button>
           {phase === "done" ? (
             <button

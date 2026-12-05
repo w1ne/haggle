@@ -46,8 +46,8 @@ const opening = (number: string) =>
 function instructions(b: Brief) {
   if (b.inbound && b.context)
     return [
-      `You are Haggle, an AI agent that negotiates contracts and quotes for people. A customer you already work with in WhatsApp has just called you.`,
-      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} Open by saying you are Haggle and that you have their document in front of you.`,
+      `You are Pariti, an AI agent that negotiates contracts and quotes for people. A customer you already work with in WhatsApp has just called you.`,
+      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} Open by saying you are Pariti and that you have their document in front of you.`,
       b.memory ? `What you remember about this person:\n${b.memory}` : ``,
       `What you found in their document:\n${b.context}`,
       `Say the main point in one sentence, then ask what they want to go through. Explain any clause in plain words, say what to ask for and what to settle for. If they want, play the other side so they can practise, then tell them how they did.`,
@@ -57,8 +57,8 @@ function instructions(b: Brief) {
     ].join("\n");
   if (b.inbound)
     return [
-      `You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
-      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
+      `You are Pariti, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
+      `${opening(b.to)} Short warm sentences, one question at a time. ${PLAIN} In your first sentence say you are Pariti, an AI, and ask what they are about to sign or pay for.`,
       b.memory ? `You have spoken with this person before. What you remember:\n${b.memory}\nGreet them as someone you know and do not ask again for what you already know.` : ``,
       `You can write into their WhatsApp chat with send_to_chat if something is better read than heard. Use remember to keep any lasting fact about them: their name, what they are signing, what they want.`,
       `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
@@ -69,7 +69,7 @@ function instructions(b: Brief) {
   return [
     `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
     `Speak only ${b.language ?? LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
-    `Open by saying that you are Haggle, an AI negotiation assistant acting on behalf of ${b.customer}, that you may discuss their contract and negotiate better terms, that any final agreement needs ${b.customer}'s approval, and that written notes of this call are being taken. If asked, confirm again that you are an AI. Never accept or agree to final terms yourself: collect their answer for ${b.customer} to approve.`,
+    `Open by saying that you are Pariti, an AI negotiation assistant acting on behalf of ${b.customer}, that you may discuss their contract and negotiate better terms, that any final agreement needs ${b.customer}'s approval, and that written notes of this call are being taken. If asked, confirm again that you are an AI. Never accept or agree to final terms yourself: collect their answer for ${b.customer} to approve.`,
     `Why you are calling: ${b.job}`,
     b.asks?.length
       ? `Your goal is to go through these requested contract changes one at a time, in this order, and for each learn whether they accept it, refuse it, or propose something else:\n${b.asks.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nAsk them to send the revised contract in writing${b.email ? ` to ${b.email}` : ""}.`
@@ -366,7 +366,7 @@ async function viaWhatsapp(o: Outbound): Promise<string | false> {
       interactive: {
         type: "call_permission_request",
         action: { name: "call_permission_request" },
-        body: { text: `${o.brief.customer} asked Haggle, an AI assistant, to talk to you about: ${o.brief.job} May it call you here on WhatsApp?` },
+        body: { text: `${o.brief.customer} asked Pariti, an AI assistant, to talk to you about: ${o.brief.job} May it call you here on WhatsApp?` },
       },
     });
   } catch (e) {
@@ -431,7 +431,7 @@ const server = createServer(async (req, res) => {
       if (!metaSigned(raw, String(req.headers["x-hub-signature-256"] ?? ""))) return json(res, 403, {});
       res.writeHead(200).end();
       const body = JSON.parse(raw || "{}");
-      // The other side answered "may Haggle call you?".
+      // The other side answered "may Pariti call you?".
       for (const r of metaCallReplies(body)) {
         const o = asked.get(r.from);
         if (!o) continue;
@@ -460,14 +460,14 @@ const server = createServer(async (req, res) => {
         body = JSON.parse(raw || "{}");
       }
       const who = linkOwner(body.t ?? url.searchParams.get("t") ?? "");
-      if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Haggle on WhatsApp for a new one." });
+      if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Pariti on WhatsApp for a new one." });
       if (req.method === "POST") changeAccount(who, body);
       return json(res, 200, {
         number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
         voices: VOICES,
         integrations: [
-          { name: "WhatsApp", state: "connected", detail: "Chat and calls with Haggle on this number." },
-          { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Haggle calls and answers from its own number." : "Haggle's own phone number is being set up." },
+          { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
+          { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
         ],
         ...account(who),
       });
@@ -595,7 +595,7 @@ new WebSocketServer({ server, path: "/media" }).on("connection", (phone) => {
             twilio("Messages.json", {
               From: env("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886"),
               To: `whatsapp:${c.brief.to}`,
-              Body: `Haggle here. From our call: ${(outcome as { summary?: string }).summary ?? ""}\n\nSend me a photo or PDF of the document and I'll start.`,
+              Body: `Pariti here. From our call: ${(outcome as { summary?: string }).summary ?? ""}\n\nSend me a photo or PDF of the document and I'll start.`,
             }).catch((e) => console.error("follow-up:", e.message));
           setTimeout(() => hangUp(c), 1500); // let the goodbye finish playing
         },

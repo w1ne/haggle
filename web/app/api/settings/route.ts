@@ -8,7 +8,7 @@ async function forward(init: RequestInit, query = "") {
     ...init,
     headers: { "Content-Type": "application/json", "x-voice-secret": secret },
   }).catch(() => null);
-  if (!res) return Response.json({ error: "Haggle is not reachable right now." }, { status: 502 });
+  if (!res) return Response.json({ error: "Pariti is not reachable right now." }, { status: 502 });
   return Response.json(await res.json().catch(() => ({ error: "Failed." })), { status: res.status });
 }
 

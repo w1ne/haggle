@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Haggle: I want to negotiate",
+  title: "Pariti: I want to negotiate",
   description: "Drop a quote, bill or contract. See what is overpriced, then get better offers.",
 };
 

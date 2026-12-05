@@ -12,7 +12,7 @@ import { GoogleGenAI } from "@google/genai";
 import { money, termValue, won, type Audit, type Extraction, type ReplyReview } from "../web/lib/schema.ts";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
-const WEB = env("WEB_URL", "https://haggle.shylenkoa.workers.dev");
+const WEB = env("WEB_URL", "https://pariti.co");
 
 type Chat = {
   history: Turn[]; // the conversation with the agent, tool calls included
@@ -211,7 +211,7 @@ export async function graph(path: string, body?: unknown): Promise<any> {
   return out;
 }
 
-// Answers to "may Haggle call you?": who answered, and whether they said yes.
+// Answers to "may Pariti call you?": who answered, and whether they said yes.
 export function metaCallReplies(body: any): { from: string; yes: boolean }[] {
   const out = [];
   for (const e of body?.entry ?? [])
@@ -384,7 +384,7 @@ const TOOLS = [
   },
 ];
 
-const SYSTEM = `You are Haggle, an AI agent that lives in WhatsApp and negotiates contracts and quotes for the person writing to you. They send a document before signing or paying; you find what it really costs, then get it changed.
+const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and negotiates contracts and quotes for the person writing to you. They send a document before signing or paying; you find what it really costs, then get it changed.
 
 Many people write to you; each chat is one person and you keep a memory of each. Use remember whenever you learn a lasting fact about them, without saying so.
 

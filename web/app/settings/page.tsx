@@ -31,7 +31,7 @@ export default function Settings() {
   useEffect(() => {
     const token = new URLSearchParams(location.search).get("t") ?? "";
     setT(token);
-    if (!token) return setError("Open this page from the link Haggle sends you. Write “settings” to Haggle on WhatsApp.");
+    if (!token) return setError("Open this page from the link Pariti sends you. Write “settings” to Pariti on WhatsApp.");
     load(fetch(`/api/settings?t=${encodeURIComponent(token)}`));
   }, []);
   const change = (body: object) =>
@@ -51,7 +51,7 @@ export default function Settings() {
   return (
     <main className="mx-auto max-w-2xl space-y-6 px-6 py-12 text-zinc-300">
       <header className="flex items-baseline justify-between">
-        <h1 className="text-3xl font-semibold text-white">Your Haggle</h1>
+        <h1 className="text-3xl font-semibold text-white">Your Pariti</h1>
         <span className="text-sm text-zinc-500">{a.number}</span>
       </header>
 
@@ -66,7 +66,7 @@ export default function Settings() {
             <select className={select} value={a.settings.voice ?? "auto"} onChange={(e) => setSetting("voice", e.target.value)}>
               {a.voices.map((v) => (
                 <option key={v} value={v}>
-                  {v === "auto" ? "Let Haggle choose" : v}
+                  {v === "auto" ? "Let Pariti choose" : v}
                 </option>
               ))}
             </select>
@@ -101,7 +101,7 @@ export default function Settings() {
       </section>
 
       <section className={card}>
-        <h2 className={h2}>What Haggle remembers</h2>
+        <h2 className={h2}>What Pariti remembers</h2>
         {a.memory.length === 0 && <p className="mt-3 text-sm text-zinc-500">Nothing yet.</p>}
         <ul className="mt-3 space-y-2">
           {a.memory.map((m, i) => (
@@ -134,7 +134,7 @@ export default function Settings() {
           if (confirm("Delete your conversation, memory and settings? This cannot be undone.")) change({ erase: true });
         }}
       >
-        Delete everything Haggle keeps about me
+        Delete everything Pariti keeps about me
       </button>
     </main>
   );

@@ -1,4 +1,4 @@
-"""Haggle's voice on WhatsApp calls, built on Pipecat.
+"""Pariti's voice on WhatsApp calls, built on Pipecat.
 
 Meta sends the caller's WebRTC offer to the main server, which forwards it here. Pipecat's
 WhatsApp transport answers the call and runs one pipeline per caller: WhatsApp audio <-> Gemini Live.

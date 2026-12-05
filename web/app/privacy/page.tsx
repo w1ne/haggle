@@ -1,16 +1,16 @@
-export const metadata = { title: "Privacy · Haggle" };
+export const metadata = { title: "Privacy · Pariti" };
 
 export default function Privacy() {
   return (
     <main className="mx-auto max-w-2xl px-6 py-16 leading-relaxed text-zinc-300">
       <h1 className="text-3xl font-semibold text-white">Privacy</h1>
       <p className="mt-6">
-        Haggle is a hackathon project by team Anveon. It checks contracts and quotes you send it and helps you
+        Pariti is a hackathon project by team Anveon. It checks contracts and quotes you send it and helps you
         negotiate them.
       </p>
       <h2 className="mt-8 text-xl font-medium text-white">What we handle</h2>
       <p className="mt-3">
-        The documents, messages and voice you send to Haggle on this site, on WhatsApp or by phone, and the phone
+        The documents, messages and voice you send to Pariti on this site, on WhatsApp or by phone, and the phone
         number you write or call from. We use them only to answer you.
       </p>
       <h2 className="mt-8 text-xl font-medium text-white">Who processes it</h2>
@@ -26,7 +26,7 @@ export default function Privacy() {
       <h2 className="mt-8 text-xl font-medium text-white">Your choices</h2>
       <p className="mt-3">
         Send “reset” on WhatsApp to clear your conversation. Do not send documents with details you are not
-        allowed to share. Haggle gives information, not legal advice.
+        allowed to share. Pariti gives information, not legal advice.
       </p>
       <h2 className="mt-8 text-xl font-medium text-white">Contact</h2>
       <p className="mt-3">

@@ -1,4 +1,4 @@
-# Haggle
+# Pariti
 
 An AI agent that negotiates contracts and quotes for you. Call it or message it on WhatsApp, send the document before you sign or pay, and it finds what each clause really costs, writes the messages to the other side, and reads their answers. You approve every message.
 
@@ -9,7 +9,7 @@ Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
 ## Product direction (December 2026)
 
-Haggle is a personal negotiation agent for freelancers, small businesses and consumers. It finds opportunities to reduce costs, researches alternatives, negotiates through email and voice with user approval, and verifies the outcome. Start with supplier quotations and renewals; expand only after proving value. Do not become a generic email assistant.
+Pariti is a personal negotiation agent for freelancers, small businesses and consumers. It finds opportunities to reduce costs, researches alternatives, negotiates through email and voice with user approval, and verifies the outcome. Start with supplier quotations and renewals; expand only after proving value. Do not become a generic email assistant.
 
 ### Competitive research
 
@@ -61,7 +61,7 @@ Measure verified savings against a comparable original offer, net of added charg
 flowchart LR
   user([Customer])
   subgraph Cloudflare
-    web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Haggle]
+    web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Pariti]
   end
   subgraph Server[Always-on server, Docker]
     srv[voice/server.ts<br/>chat agent, memory, tools]
@@ -104,7 +104,7 @@ There are four ways in, and one agent behind them.
 - `web/`: the site, on Cloudflare Workers.
   - `app/api/audit/route.ts`: three steps on Gemini Flash. Read the document into a fixed shape, research prices and law with Google Search, then write the verdicts and the messages.
   - `app/api/reply/route.ts`: reads the other side's answer and writes the next move.
-  - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Haggle". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
+  - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Pariti". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
   - `lib/schema.ts`: the data shapes and all arithmetic. The model never adds up money.
 - `voice/server.ts` and `voice/whatsapp.ts`: the chat agent.
   - A tool loop on Gemini Flash. Tools: `check_document`, `message_for_other_side`, `read_their_reply`, `remember`, `call_customer`, `call_other_side`.
@@ -114,10 +114,10 @@ There are four ways in, and one agent behind them.
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
   - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
-  - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Haggle call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
+  - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Pariti call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
 - `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
-- Settings page (`web/app/settings`): write “settings” to Haggle on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Haggle remembers and the conversation, forgets single facts or deletes everything.
+- Settings page (`web/app/settings`): write “settings” to Pariti on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Pariti remembers and the conversation, forgets single facts or deletes everything.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
 
 ### Rules the agent keeps
@@ -162,6 +162,6 @@ Deploys need no access to the server. A push to `main` deploys the website and b
 
 - Real and tested: document reading, web research, the audit, the drafted messages, reply rounds, the chat agent with memory (simulated conversations), sending a WhatsApp message through Meta.
 - Tested only against a stand-in for Meta: answering a WhatsApp call and placing one with Pipecat (the other end heard the agent speak).
-- Not tested by a person yet: a real WhatsApp chat and call, "Talk to Haggle" with a real microphone.
+- Not tested by a person yet: a real WhatsApp chat and call, "Talk to Pariti" with a real microphone.
 - Waiting: phone calls. A Budapest number is ordered at Zadarma and waits for its document check; the SIP code is written but has not made a call yet.
 - Manual: the customer forwards messages to the other side and pastes or forwards the answers.

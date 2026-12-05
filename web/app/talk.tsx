@@ -161,7 +161,7 @@ export default function Talk({ context }: { context: string }) {
           state === "live" ? "bg-rose-500 text-white hover:bg-rose-400" : "bg-lime-300 text-zinc-950 hover:bg-lime-200"
         }`}
       >
-        {state === "idle" ? "Talk to Haggle" : state === "starting" ? "Connecting…" : "End call"}
+        {state === "idle" ? "Talk to Pariti" : state === "starting" ? "Connecting…" : "End call"}
       </button>
     </div>
   );

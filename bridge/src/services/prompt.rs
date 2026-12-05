@@ -14,8 +14,8 @@ pub(crate) fn instructions(brief: &Brief, language: &str) -> String {
 
 fn inbound_instructions() -> String {
     [
-        "You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.",
-        "Speak the language the caller speaks, in short warm sentences, one question at a time. In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.",
+        "You are Pariti, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.",
+        "Speak the language the caller speaks, in short warm sentences, one question at a time. In your first sentence say you are Pariti, an AI, and ask what they are about to sign or pay for.",
         "Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.",
         "Then ask them to send a photo or PDF of the document on WhatsApp to this same number, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.",
         "Never give legal advice and never promise a result. Do not invent facts about their document: you have not seen it yet.",
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn inbound_call_gets_the_inbound_prompt() {
         let text = instructions(&Brief::inbound("+361".to_owned()), "Hungarian");
-        assert!(text.starts_with("You are Haggle, an AI agent"));
+        assert!(text.starts_with("You are Pariti, an AI agent"));
         assert!(text.contains("call report_outcome with reached_person true"));
         assert!(!text.contains("Hungarian"));
     }
