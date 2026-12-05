@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { whatsappCall } from "./wacall.ts";
-import { metaMessages, metaSend, metaSigned, signed, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICE_TOOLS, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -24,6 +24,8 @@ const LANGUAGE_CODE = env("CALL_LANGUAGE_CODE", "hu-HU");
 type Brief = { to: string; customer: string; job: string; email?: string; bestOffer?: string; provider: "gemini" | "openai"
   asks?: string[]; // contract changes to ask for; when set, the call is about terms, not a price
   inbound?: boolean; // the customer rang us: listen to what they need instead of calling a business
+  context?: string; // what we already found in this customer's document
+  chat?: boolean; // the call can also write into the customer's WhatsApp chat
 };
 type Line = { who: "agent" | "them"; text: string };
 type Call = { brief: Brief; sid?: string; status: string; transcript: Line[]; outcome?: unknown; onDone?: (outcome: any) => void };
@@ -31,10 +33,21 @@ const calls = new Map<string, Call>();
 const rang: { to: string; at: number }[] = []; // calls we placed on request in the last hour
 
 function instructions(b: Brief) {
+  if (b.inbound && b.context)
+    return [
+      `You are Haggle, an AI agent that negotiates contracts and quotes for people. A customer you already work with in WhatsApp has just called you.`,
+      `Speak the language the caller speaks, in short warm sentences, one question at a time. Use simple everyday words, no legal or business jargon. Open by saying you are Haggle and that you have their document in front of you.`,
+      `What you found in their document:\n${b.context}`,
+      `Say the main point in one sentence, then ask what they want to go through. Explain any clause in plain words, say what to ask for and what to settle for. If they want, play the other side so they can practise, then tell them how they did.`,
+      `Use only the amounts given above; never work out new ones. Never give legal advice and never promise a result.`,
+      `You can write into their WhatsApp chat: use send_message_for_other_side when they are ready to push back in writing, and send_to_chat for anything better read than heard. Say so when you do.`,
+      `When they are done, say goodbye, then call report_outcome with reached_person true and a two-sentence summary of what you agreed to do next.`,
+    ].join("\n");
   if (b.inbound)
     return [
       `You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
       `Speak the language the caller speaks, in short warm sentences, one question at a time. Use simple everyday words, no legal or business jargon. In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
+      `You can write into their WhatsApp chat with send_to_chat if something is better read than heard.`,
       `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
       `Then ask them to send a photo or PDF of the document in this WhatsApp chat, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.`,
       `Never give legal advice and never promise a result. Do not invent facts about their document: you have not seen it yet.`,
@@ -176,7 +189,14 @@ async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
       ...(b.inbound ? {} : { speechConfig: { languageCode: LANGUAGE_CODE } }),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
-      tools: [{ functionDeclarations: [{ name: OUTCOME.name, description: OUTCOME.description, parametersJsonSchema: OUTCOME.parameters }] }],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: OUTCOME.name, description: OUTCOME.description, parametersJsonSchema: OUTCOME.parameters },
+            ...(b.chat ? VOICE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) : []),
+          ],
+        },
+      ],
     },
     callbacks: {
       onmessage(m: LiveServerMessage) {
@@ -187,8 +207,13 @@ async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
         if (c?.inputTranscription?.text) h.say("them", c.inputTranscription.text);
         if (c?.outputTranscription?.text) h.say("agent", c.outputTranscription.text);
         for (const f of m.toolCall?.functionCalls ?? []) {
-          session?.sendToolResponse({ functionResponses: [{ id: f.id, name: f.name, response: { ok: true } }] });
-          if (f.name === OUTCOME.name) h.done(f.args);
+          if (f.name === OUTCOME.name) {
+            session?.sendToolResponse({ functionResponses: [{ id: f.id, name: f.name, response: { ok: true } }] });
+            h.done(f.args);
+          } else
+            voiceAct(b.to, f.name ?? "", f.args, metaSend)
+              .catch((e) => `Failed: ${e instanceof Error ? e.message : e}`)
+              .then((result) => session?.sendToolResponse({ functionResponses: [{ id: f.id, name: f.name, response: { result } }] }));
         }
       },
       onerror: (e) => console.error("gemini:", e.message),
@@ -305,7 +330,7 @@ const server = createServer(async (req, res) => {
           for (const call of ch.value?.calls ?? [])
             whatsappCall(call, (from, hooks) =>
               gemini(
-                { to: from, customer: "", job: "", provider: "gemini", inbound: true },
+                { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from) },
                 {
                   play: hooks.play,
                   clear: hooks.clear,
@@ -313,7 +338,9 @@ const server = createServer(async (req, res) => {
                   done(outcome) {
                     hooks.done(outcome);
                     const summary = (outcome as { summary?: string }).summary;
-                    if (from && summary) metaSend(from, `Haggle here. From our call: ${summary}\n\nSend me a photo or PDF of the document and I'll start.`);
+                    if (!from || !summary) return;
+                    rememberCall(from, summary);
+                    metaSend(from, `From our call: ${summary}${voiceContext(from) ? "" : "\n\nSend me a photo or PDF of the document and I'll start."}`);
                   },
                 },
                 true,

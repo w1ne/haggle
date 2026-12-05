@@ -5,6 +5,8 @@
 // It only ever writes to the customer. Written messages to the other side are sent by the customer.
 
 import { createHmac } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { money, termValue, won, type Audit, type Extraction, type ReplyReview } from "../web/lib/schema.ts";
 
@@ -21,7 +23,81 @@ type Chat = {
   review?: ReplyReview;
   busy?: boolean;
 };
+// Chats survive a restart: kept in a small local file (documents waiting to be checked are not).
+const STORE = env("CHATS_FILE", new URL("./.data/chats.json", import.meta.url).pathname);
 const chats = new Map<string, Chat>();
+try {
+  for (const [k, v] of Object.entries(JSON.parse(readFileSync(STORE, "utf8")) as Record<string, Chat>)) chats.set(k, v);
+} catch {}
+function save() {
+  try {
+    mkdirSync(dirname(STORE), { recursive: true });
+    const out: Record<string, Chat> = {};
+    for (const [k, c] of chats) out[k] = { ...c, files: undefined, busy: undefined, history: c.history.slice(-40) };
+    writeFileSync(STORE, JSON.stringify(out));
+  } catch (e) {
+    console.error("save chats:", e);
+  }
+}
+
+// --- The same customer on a voice call: what the voice agent knows and can do. ---
+
+const key = (from: string) => [...chats.keys()].find((k) => k.replace(/\D/g, "") === from.replace(/\D/g, "")) ?? from;
+
+// What has been found so far for this customer, for the voice agent's instructions.
+export function voiceContext(from: string) {
+  const c = chats.get(key(from));
+  if (!c?.audit || !c.extraction) return "";
+  const x = c.extraction;
+  return [
+    `${x.title} from ${x.vendor.name}. ${x.summary}`,
+    c.audit.headline,
+    ...c.audit.termFlags.map((f, i) => {
+      const v = termValue(f);
+      const o = c.review?.terms.find((t) => t.index === i)?.outcome;
+      return `${i + 1}. ${f.label}. Risk: ${f.risk} Ask: ${f.ask}${f.fallback ? ` Settle for: ${f.fallback}` : ""}${v ? ` Worth ${Math.round(v)} ${x.currency}${f.certain ? "" : " at risk"}.` : ""}${o ? ` Status: ${o}.` : ""}`;
+    }),
+  ].join("\n");
+}
+
+export const VOICE_TOOLS = [
+  {
+    name: "send_to_chat",
+    description: "Send the customer a WhatsApp message in their chat with you, for anything better read than heard: a short list, a summary, next steps.",
+    parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+  },
+  {
+    name: "send_message_for_other_side",
+    description: "Put the ready-to-forward message for the other side into the customer's WhatsApp chat. Only works after a document has been checked.",
+    parameters: { type: "object", properties: {} },
+  },
+];
+
+export async function voiceAct(from: string, name: string, args: any, send: Send) {
+  const k = key(from);
+  const c = chats.get(k);
+  if (name === "send_to_chat") {
+    await send(k, String(args?.text ?? ""));
+    return "Sent.";
+  }
+  if (name === "send_message_for_other_side") {
+    if (!c?.audit) return "No document has been checked yet. Ask them to send it in the chat.";
+    c.sent = c.sent ?? c.audit.counterOffer.body;
+    await send(k, c.sent);
+    return "The message is in their chat, ready to forward.";
+  }
+  return "Unknown tool.";
+}
+
+// After a call, the chat agent should know what was said.
+export function rememberCall(from: string, summary: string) {
+  const k = key(from);
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  c.history.push({ role: "user", content: `[Note: the customer just spoke with you on a voice call. Summary: ${summary}]` });
+  c.history.push({ role: "assistant", content: [{ type: "text", text: "Understood, I have the call in mind." }] });
+  save();
+}
 
 export type Send = (to: string, body: string) => Promise<unknown>;
 
@@ -285,6 +361,7 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
     return send(from, e instanceof Error ? e.message : "Something went wrong. Try again.");
   } finally {
     c.busy = false;
+    save();
   }
 }
 
