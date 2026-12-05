@@ -10,15 +10,19 @@ import asyncio
 import os
 import re
 import time
+import wave
 
 import aiohttp
 from aiohttp import web
+from google import genai
 from google.genai import live as genai_live
+from google.genai import types as genai_types
 from google.genai.types import HttpOptions
 from loguru import logger
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import InputAudioRawFrame, LLMRunFrame
+from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask
@@ -308,6 +312,87 @@ async def daily_caller_id(http: aiohttp.ClientSession) -> str | None:
     return _caller_id.get(number)
 
 
+def put_through(transport, http: aiohttp.ClientSession, call: dict, stop: asyncio.Event):
+    """Put the held call into the room once its SIP endpoint is ready. Pipecat 1.17 sends the whole
+    dialin-ready event (now {"sipEndpoint": ..., "provider": ...}) as the URI, which Daily refuses."""
+
+    @transport.event_handler("on_dialin_ready")
+    async def on_dialin_ready(_t, ready):
+        sip_uri = ready.get("sipEndpoint") if isinstance(ready, dict) else ready
+        body = {"callId": call["call_id"], "callDomain": call["call_domain"], "sipUri": sip_uri}
+        auth = {"Authorization": f"Bearer {os.environ['DAILY_API_KEY']}"}
+        async with http.post(f"{DAILY_API}/dialin/pinlessCallUpdate", json=body, headers=auth) as r:
+            if r.status != 200:
+                logger.error(f"Daily pinlessCallUpdate {r.status}: {(await r.text())[:200]}")
+                stop.set()
+
+
+# Machines that call to read out a code (Meta verifying the number for WhatsApp): no conversation,
+# only their words, recorded and transcribed into the log.
+VERIFY_CALLERS = {re.sub(r"\D", "", n) for n in os.environ.get("VERIFY_CALLERS", "15415265577").split(",") if n.strip()}
+
+
+class Recorder(FrameProcessor):
+    def __init__(self):
+        super().__init__()
+        self.pcm = bytearray()
+        self.rate = 16000
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            self.rate = frame.sample_rate
+            self.pcm += frame.audio
+        await self.push_frame(frame, direction)
+
+
+def transcribe(path: str) -> str:
+    """Gemini's exact transcript of a WAV file, digits as digits."""
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=HttpOptions(api_version="v1beta"))
+    audio = open(path, "rb").read()
+    r = client.models.generate_content(
+        model=os.environ.get("GEMINI_TEXT_MODEL", "gemini-flash-latest"),
+        contents=[genai_types.Part.from_bytes(data=audio, mime_type="audio/wav"), "Transcribe exactly, digits as digits."],
+    )
+    return (r.text or "").strip()
+
+
+async def daily_record(call: dict, http: aiohttp.ClientSession):
+    """Answer a verification call silently: record the caller up to 90 s or until they hang up, then transcribe."""
+    url, token = await daily_room(http, sip=DailyRoomSipParams(display_name=call["caller"] or "caller", sip_mode="dial-in", num_endpoints=1))
+    transport = DailyTransport(url, token, "Pariti", DailyParams(api_key=os.environ["DAILY_API_KEY"], api_url=DAILY_API,
+                                                                  audio_in_enabled=True, audio_in_sample_rate=16000))
+    stop = asyncio.Event()
+    put_through(transport, http, call, stop)
+    rec = Recorder()
+    task = PipelineTask(Pipeline([transport.input(), rec]))
+
+    @transport.event_handler("on_client_disconnected")
+    async def gone(_t, _c):
+        stop.set()
+
+    runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+    try:
+        await asyncio.wait_for(stop.wait(), 90)
+    except TimeoutError:
+        pass
+    await task.cancel()
+    await runner
+    try:
+        await daily_rest(http).delete_room_by_url(url)
+    except Exception as e:
+        logger.error(f"Daily room cleanup: {e}")
+    path = f"/tmp/verify-{int(time.time())}.wav"
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rec.rate)
+        w.writeframes(bytes(rec.pcm))
+    logger.info(f"Daily verify call recorded: {path}, {len(rec.pcm) / 2 / rec.rate:.1f} s")
+    text = await asyncio.to_thread(transcribe, path)
+    logger.info("daily call transcript: VERIFY " + text.replace("\n", " | "))
+
+
 async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup=None, **kw):
     """Run the conversation in a Daily room; at the end the room is deleted, which hangs up the phone."""
     transport = DailyTransport(
@@ -318,17 +403,7 @@ async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup
     begun = time.monotonic()
     dialin = kw.pop("dialin", None)
     if dialin:
-        # Put the held call through once the room's SIP endpoint is ready. Pipecat 1.17 sends the whole
-        # dialin-ready event (now {"sipEndpoint": ..., "provider": ...}) as the URI, which Daily refuses.
-        @transport.event_handler("on_dialin_ready")
-        async def on_dialin_ready(_t, ready):
-            sip_uri = ready.get("sipEndpoint") if isinstance(ready, dict) else ready
-            body = {"callId": dialin["call_id"], "callDomain": dialin["call_domain"], "sipUri": sip_uri}
-            auth = {"Authorization": f"Bearer {os.environ['DAILY_API_KEY']}"}
-            async with http.post(f"{DAILY_API}/dialin/pinlessCallUpdate", json=body, headers=auth) as r:
-                if r.status != 200:
-                    logger.error(f"Daily pinlessCallUpdate {r.status}: {(await r.text())[:200]}")
-                    stop.set()
+        put_through(transport, http, dialin, stop)
 
     async def hang_up():
         # Stay on the line for at least a minute: an automated caller (Meta reading a verification code)
@@ -369,6 +444,9 @@ async def daily_call(http, url: str, token: str, caller: str, brief: dict, setup
 async def daily_answer(call: dict, http: aiohttp.ClientSession):
     """A call to our Daily number: Daily holds it until the agent is in a room, then puts it through."""
     caller = call["caller"]
+    if caller in VERIFY_CALLERS:
+        logger.info(f"Daily verify call from {caller}")
+        return await daily_record(call, http)
     brief, (url, token) = await asyncio.gather(
         fetch_brief(http, caller),
         daily_room(http, sip=DailyRoomSipParams(display_name=caller or "caller", sip_mode="dial-in", num_endpoints=1)),
