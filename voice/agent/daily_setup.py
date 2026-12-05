@@ -57,15 +57,18 @@ def call(method: str, path: str, body=None):
         sys.exit(f"Daily answered {e.code}: {e.read().decode()[:500]}")
 
 
-def hide(entries: list) -> list:
-    return [{**e, "hmac": "(hidden)"} if "hmac" in e else e for e in entries]
+def hide(configs: list) -> list:
+    """Dial-in configs without their signing secret."""
+    return [{**c, "config": {**c.get("config", {}), "hmac": "(hidden)"}} for c in configs]
 
 
-def dialin_entries(current: list, number: str, url: str, secret: str) -> list:
-    """The domain's pinless_dialin list with our number pointing at url; other entries are kept."""
-    ours = {"phone_number": number, "room_creation_api": url, "name_prefix": "pariti", "hmac": secret}
-    keep = [{k: v for k, v in e.items() if k != "sip_uri"} for e in current if e.get("phone_number") != number]
-    return keep + [ours]
+def dialin_request(configs: list, number: str, url: str, secret: str) -> tuple[str, str, dict]:
+    """The call that points number's pinless dial-in at url: update its config if it has one, else create one."""
+    body = {"type": "pinless_dialin", "phone_number": number, "room_creation_api": url, "name_prefix": "pariti", "hmac": secret}
+    mine = next((c for c in configs if c.get("config", {}).get("phone_number") == number), None)
+    if mine:  # an update takes the same fields without "type"
+        return "PUT", f"/domain-dialin-config/{mine['id']}", {k: v for k, v in body.items() if k != "type"}
+    return "POST", "/domain-dialin-config", body
 
 
 def main(args: list[str]):
@@ -79,8 +82,7 @@ def main(args: list[str]):
 
     if cmd == "show":
         print("purchased:", json.dumps(call("GET", "/purchased-phone-numbers").get("data", []), indent=2))
-        cfg = call("GET", "/").get("config", {})
-        print("pinless_dialin:", json.dumps(hide(cfg.get("pinless_dialin") or []), indent=2))
+        print("dial-in:", json.dumps(hide(call("GET", "/domain-dialin-config").get("data", [])), indent=2))
     elif cmd == "available":
         q = f"?region={urllib.parse.quote(args[1])}" if len(args) > 1 else ""
         print(json.dumps(call("GET", f"/list-available-numbers{q}"), indent=2))
@@ -97,13 +99,12 @@ def main(args: list[str]):
             sys.exit("usage: daily_setup.py dialin https://HOST/daily/dialin [--yes]")
         if not number:
             sys.exit("DAILY_PHONE_NUMBER is not set.")
-        current = call("GET", "/").get("config", {}).get("pinless_dialin") or []
-        entries = dialin_entries(current, number, args[1], dialin_secret(os.environ["DAILY_API_KEY"]))
+        configs = call("GET", "/domain-dialin-config").get("data", [])
+        method, path, body = dialin_request(configs, number, args[1], dialin_secret(os.environ["DAILY_API_KEY"]))
         if not yes:
-            print("would POST / properties.pinless_dialin =", json.dumps(hide(entries), indent=2), "(add --yes)")
+            print(f"would {method} {path}", json.dumps({**body, "hmac": "(hidden)"}, indent=2), "(add --yes)")
             return
-        out = call("POST", "/", {"properties": {"pinless_dialin": entries}})
-        print("pinless_dialin:", json.dumps(hide(out.get("config", {}).get("pinless_dialin") or []), indent=2))
+        print("dial-in:", json.dumps(hide([call(method, path, body)]), indent=2))
     else:
         sys.exit(__doc__)
 

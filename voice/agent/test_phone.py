@@ -2,7 +2,7 @@
 
 import unittest
 
-from daily_setup import dialin_entries, dialin_secret
+from daily_setup import dialin_request, dialin_secret
 from phone import dialin_call, dialout_failure, phone_line
 
 
@@ -55,16 +55,15 @@ class Setup(unittest.TestCase):
         self.assertEqual(dialin_secret("test-key"), "oj0YGxOJC2YGvI9j4vJLfTidZ2y7v3iJI5gdYpPn96k=")  # same value pinned in voice/test/daily.test.ts
         self.assertEqual(len(__import__("base64").b64decode(dialin_secret("k"))), 32)
 
-    def test_dialin_keeps_other_entries_and_replaces_ours(self):
-        current = [
-            {"phone_number": "+1209", "room_creation_api": "https://old", "sip_uri": "x@y", "hmac": "old"},
-            {"room_creation_api": "https://interconnect", "sip_uri": "a@b"},
+    def test_dialin_updates_our_numbers_config_or_creates_one(self):
+        configs = [
+            {"id": "other", "type": "pinless_dialin", "config": {"phone_number": "+1555"}},
+            {"id": "ours", "type": "pinless_dialin", "config": {"phone_number": "+1209", "room_creation_api": "https://old"}},
         ]
-        out = dialin_entries(current, "+1209", "https://new/daily/dialin", "s")
-        self.assertEqual(out, [
-            {"room_creation_api": "https://interconnect"},
-            {"phone_number": "+1209", "room_creation_api": "https://new/daily/dialin", "name_prefix": "pariti", "hmac": "s"},
-        ])
+        method, path, body = dialin_request(configs, "+1209", "https://new/daily/dialin", "s")
+        self.assertEqual((method, path), ("PUT", "/domain-dialin-config/ours"))
+        self.assertEqual(body, {"phone_number": "+1209", "room_creation_api": "https://new/daily/dialin", "name_prefix": "pariti", "hmac": "s"})
+        self.assertEqual(dialin_request(configs[:1], "+1209", "https://x", "s")[:2], ("POST", "/domain-dialin-config"))
 
 
 if __name__ == "__main__":
