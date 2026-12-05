@@ -1,0 +1,19 @@
+# The always-on agent: chat server and voice agent. Run on a server with a public address:
+#   docker compose up -d --build
+# Host networking: the voice agent sends call audio over UDP straight to WhatsApp.
+services:
+  server:
+    build: { context: .., dockerfile: voice/Dockerfile }
+    env_file: .env
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 1g
+    volumes: [chats:/app/voice/.data]
+  agent:
+    build: ./agent
+    env_file: .env
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 2g
+volumes:
+  chats:
