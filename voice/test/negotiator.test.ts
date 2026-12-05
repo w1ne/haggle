@@ -72,9 +72,9 @@ test("current needs a plan", () => {
 test("current claims a permission only when there is one", () => {
   const without = callInstructions({ ...base, negotiation: current });
   const withIt = callInstructions({ ...base, negotiation: { ...current, permission: true } });
-  assert.ok(!without.includes(" and gave you a signed permission"));
+  assert.ok(!without.includes("gave you a signed permission"));
   assert.ok(without.includes("Say that you have no document with you. Ask how Zsofia Varga-Test can give permission."));
-  assert.ok(withIt.includes("Zsofia Varga-Test is their customer and gave you a signed permission; Zsofia Varga-Test has Quasar Home 777"));
+  assert.ok(withIt.includes("If they ask if you may act for Zsofia Varga-Test, say that Zsofia Varga-Test gave you a signed permission."));
   assert.ok(withIt.includes("Say that Zsofia Varga-Test signed it and ask where to send it."));
 });
 
@@ -82,13 +82,15 @@ test("current has the plan, the leverage, the identity, the email and the four s
   const p = callInstructions({ ...base, negotiation: { ...current, callback: "+36 1 555 0100" } });
   for (const s of [
     "You are Pariti, an AI assistant on a phone call. You call Zorbatel for its customer Zsofia Varga-Test.",
-    'Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this Zorbatel?" Then stop and wait for the answer. Say nothing about why you call and do not say the name Zsofia Varga-Test in this turn.',
-    "Turn 2, only after they confirmed that this is Zorbatel. Say why you call, in plain words and three short sentences: Zsofia Varga-Test is their customer; Zsofia Varga-Test has Quasar Home 777 and pays about 10 000 HUF each month; Zsofia Varga-Test wants a lower price. Then stop and wait.",
-    "Turn 3. Say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.",
+    'Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this Zorbatel?" Then stop and wait for the answer. Do not say the name Zsofia Varga-Test in this turn.',
+    "Turn 2, only after they confirmed that this is Zorbatel. Say in two short sentences why you call: you call for their customer Zsofia Varga-Test; Zsofia Varga-Test has Quasar Home 777 for about 10 000 HUF each month and wants a lower price. Then ask your first question in the same turn.",
+    "Do not talk about permission, approval, notes or your instructions unless they ask. Say only what moves the call forward.",
     "Whenever they ask why you call, or do not understand you, give the reason in one sentence: Zsofia Varga-Test wants a lower price for home internet. Then ask your question again in simpler words.",
-    'Always say the name Zsofia Varga-Test, never "he", "she", "her" or "his".',
+    'Always say the name Zsofia Varga-Test, never "he", "she", "her" or "his".\n"You" means the provider. The one who pays is Zsofia Varga-Test.',
+    "Step 1, learn. Ask one or two questions from the plan before your first request. Skip a question when they already gave the answer.",
+    'When they just said a price, say "that price". Do not say the number again.',
+    "Use the blocker no_offer only when offers is empty.\nIn report_outcome write only what was said on this call. Leave out every field that nobody spoke about. Never fill a field with a guess.\nWhen you end the call, say only thank you and goodbye. Do not say that you end the call.",
     "Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price.",
-    "Before your first request, say one time that any change needs the approval of Zsofia Varga-Test.",
     'Say: "I call for Zsofia Varga-Test. No other person is on this call. I can take a message for Zsofia Varga-Test."',
     "you call the customer service of Zorbatel. Do not say the name Zsofia Varga-Test.",
     "Step 3, after a no. A no starts this step. It does not end the call. Do these in order, one in each turn:",
@@ -142,8 +144,8 @@ test("other never names the customer, their email, provider, plan or identity", 
   assert.ok(p.includes('Ask when a call is useful and ask for a reference number. Say: "My customer will contact you." Give no contact.'));
   assert.ok(p.includes("so ask for an offer number, or for the place on the website where my customer can read this offer."));
   assert.ok(p.includes("with no talk about the offer between them"));
-  assert.ok(p.includes('Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this One?" Then stop and wait for the answer. Say nothing about why you call in this turn.'));
-  assert.ok(p.includes("Turn 2, only after they confirmed that this is One. Say in two short sentences that you ask for a customer who compares home internet offers, and that you take written notes of the call."));
+  assert.ok(p.includes('Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this One?" Then stop and wait for the answer. Say nothing about why you call in this turn.'));
+  assert.ok(p.includes("Turn 2, only after they confirmed that this is One. Say that you ask for a customer who compares home internet offers, then say the sentence of step 1 in the same turn. If asked, confirm again that you are an AI."));
   assert.ok(p.includes("how long the change takes, and how to order. Ask for one of these in each turn."));
   assert.ok(p.includes('Step 3. Do not skip this step. Ask one time: "Is this the best price'));
   assert.ok(p.includes("Put each offer in offers, not in terms."));

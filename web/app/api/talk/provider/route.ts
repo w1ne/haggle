@@ -53,14 +53,16 @@ export async function POST(req: Request) {
       ]);
     }
 
-    const now: Now = { company: facts.provider, plan: facts.plan, monthly: facts.monthly, currency: facts.currency, detail: facts.detail, loyalty: facts.loyalty };
+    // The name as said on the call: "Yettel (sample)" -> "Yettel". facts keep the name as read.
+    const provider = facts.provider.replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim() || facts.provider;
+    const now: Now = { company: provider, plan: facts.plan, monthly: facts.monthly, currency: facts.currency, detail: facts.detail, loyalty: facts.loyalty };
 
     // 2. The plan, only for a call to the customer's own provider.
     let plan: Plan | undefined;
     if (kind === "current")
       plan = await makePlan({
         customer: facts.customer,
-        company: facts.provider,
+        company: provider,
         service: facts.service,
         now,
         answers: [],
@@ -74,7 +76,7 @@ export async function POST(req: Request) {
       kind === "current"
         ? {
             kind,
-            company: facts.provider,
+            company: provider,
             service: facts.service,
             now,
             plan,

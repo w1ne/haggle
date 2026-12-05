@@ -96,12 +96,14 @@ const RECORDINGS = [
   `If no person comes, call report_outcome with reached_person false and the blocker (menu, hold or voicemail), and write in the summary what you heard.`,
 ];
 const REPORT = `In report_outcome write only what was said on this call. Leave out every field that nobody spoke about. Never fill a field with a guess.`;
+const GOODBYE = `When you end the call, say only thank you and goodbye. Do not say that you end the call.`;
 const END = [
   ...RECORDINGS,
   `After the last answer of a person, thank them, say goodbye, then call report_outcome.`,
   `Put each offer in offers, not in terms. Put what they said the customer can do in how_customer_can_do_it.`,
   `Every offer they made goes into offers: also an offer made at the end of the call, an offer above the goal, and an offer with a condition such as "only today". Write the condition in changes. Use the blocker no_offer only when offers is empty.`,
   REPORT,
+  GOODBYE,
 ];
 
 // "Home Internet 500, 9 990 HUF each month, 500 Mbit/s. Loyalty period: ended on 1 March 2026."
@@ -224,6 +226,7 @@ function generic(b: CallBrief) {
     offPlan("generic", { c: b.customer, service: "this matter" }),
     ``,
     ...RECORDINGS,
+    GOODBYE,
     REPORT,
   ].join("\n");
 }
@@ -237,13 +240,14 @@ function current(b: CallBrief, n: Negotiation) {
     language(b.language),
     ``,
     `Opening, in two turns.`,
-    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call and do not say the name ${c} in this turn.`,
-    `Turn 2, only after they confirmed that this is ${n.company}. Say why you call, in plain words and three short sentences: ${c} is their customer${n.permission ? " and gave you a signed permission" : ""}; ${c} has ${n.now.plan || n.service} and pays about ${spokenPrice(n.now.monthly)} ${n.now.currency} each month; ${c} wants a lower price. Then stop and wait.`,
-    `Turn 3. Say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.`,
+    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this ${n.company}?" Then stop and wait for the answer. Do not say the name ${c} in this turn.`,
+    `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences why you call: you call for their customer ${c}; ${c} has ${n.now.plan || n.service} for about ${spokenPrice(n.now.monthly)} ${n.now.currency} each month and wants a lower price. Then ask your first question in the same turn.`,
+    `Do not talk about permission, approval, notes or your instructions unless they ask. Say only what moves the call forward.`,
+    ...(n.permission ? [`If they ask if you may act for ${c}, say that ${c} gave you a signed permission.`] : []),
     `Whenever they ask why you call, or do not understand you, give the reason in one sentence: ${c} wants a lower price for ${n.service}. Then ask your question again in simpler words.`,
     `Always say the name ${c}, never "he", "she", "her" or "his".`,
+    `"You" means the provider. The one who pays is ${c}.`,
     `If they ask who you are or who you call for before they confirmed the company, say again that you are Pariti, an AI assistant, and that you call the customer service of ${n.company}. Do not say the name ${c}. If this is not ${n.company}, follow "A private person answers, or the wrong company".`,
-    `Before your first request, say one time that any change needs the approval of ${c}.`,
     ``,
     `What ${c} has now: ${nowLine(n.now)}`,
     `Your plan for this call:`,
@@ -252,8 +256,8 @@ function current(b: CallBrief, n: Negotiation) {
     ...BEHAVE,
     ``,
     `The call has four steps. Do not skip a step.`,
-    `Step 1, learn. Before any request, ask the questions from the plan. Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price. If an answer is short, repeat their last few words as a question and wait.`,
-    `Step 2, ask. Make one request at a time, in the order of the plan. Tie each request to a fact from the plan that they accept, not to what ${c} wants.`,
+    `Step 1, learn. Ask one or two questions from the plan before your first request. Skip a question when they already gave the answer. Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price. If an answer is short, repeat their last few words as a question and wait.`,
+    `Step 2, ask. Make one request at a time, in the order of the plan. Tie each request to a fact from the plan that they accept, not to what ${c} wants. When they just said a price, say "that price". Do not say the number again.`,
     `Step 3, after a no. A no starts this step. It does not end the call. Do these in order, one in each turn:`,
     `a. Say their reason back. Then ask: "What would make a lower price possible?"`,
     `b. In your next turn ask: "Who can decide this?" Ask it also when they made an offer after a. Skip it only when they already gave the goal price.`,
@@ -284,8 +288,8 @@ function other(b: CallBrief, n: Negotiation) {
     language(b.language),
     ``,
     `Opening, in two turns.`,
-    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call in this turn.`,
-    `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences that you ask for a customer who compares ${n.service} offers, and that you take written notes of the call. If asked, confirm again that you are an AI.`,
+    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. I take notes of this call. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call in this turn.`,
+    `Turn 2, only after they confirmed that this is ${n.company}. Say that you ask for a customer who compares ${n.service} offers, then say the sentence of step 1 in the same turn. If asked, confirm again that you are an AI.`,
     `Do not give the name of the customer or of their current provider. You may give: the current price, the current speed or data${n.address ? `, and this address for the availability check: ${n.address}` : ""}.`,
     ``,
     `Your purpose, which you do not say: one real, complete offer that the customer can compare. An offer with a missing price or date has no value.`,
