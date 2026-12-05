@@ -5,7 +5,7 @@
 # Host networking: the voice agent sends call audio over UDP straight to WhatsApp.
 services:
   server:
-    image: ghcr.io/w1ne/haggle-server:latest
+    image: ghcr.io/w1ne/pariti-server:latest
     build: { context: .., dockerfile: voice/Dockerfile }
     env_file: .env
     network_mode: host
@@ -13,7 +13,7 @@ services:
     mem_limit: 1g
     volumes: [chats:/app/voice/.data]
   agent:
-    image: ghcr.io/w1ne/haggle-agent:latest
+    image: ghcr.io/w1ne/pariti-agent:latest
     build: ./agent
     env_file: .env
     network_mode: host

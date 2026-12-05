@@ -5,7 +5,7 @@ import { GoogleGenAI, type LiveServerMessage, type Session } from "@google/genai
 
 // A voice conversation with the agent: microphone in, speech out, straight from the browser.
 
-type Line = { who: "you" | "haggle"; text: string };
+type Line = { who: "you" | "pariti"; text: string };
 
 const b64 = (bytes: Uint8Array) => {
   let s = "";
@@ -92,7 +92,7 @@ export default function Talk({ context }: { context: string }) {
               play(new Int16Array(raw.buffer, 0, raw.length >> 1));
             }
             if (c?.inputTranscription?.text) say("you", c.inputTranscription.text);
-            if (c?.outputTranscription?.text) say("haggle", c.outputTranscription.text);
+            if (c?.outputTranscription?.text) say("pariti", c.outputTranscription.text);
           },
           onerror: () => setError("The voice connection dropped."),
           onclose: () => end(),

@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let text = match haggle_bridge::openapi_json() {
+    let text = match pariti_bridge::openapi_json() {
         Ok(text) => text,
         Err(error) => {
             eprintln!("print-openapi: {error}");

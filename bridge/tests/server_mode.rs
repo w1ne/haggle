@@ -11,7 +11,7 @@ use common::{
     Bridge, MockConnection, MockGemini, Phone, PhoneEvent, is_audio, media_payload, model_audio,
     start_bridge,
 };
-use haggle_bridge::audio::mulaw;
+use pariti_bridge::audio::mulaw;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 

@@ -6,9 +6,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use haggle_bridge::Secret;
-use haggle_bridge::config::{DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_WS_URL};
-use haggle_bridge::gemini::GeminiConnector;
+use pariti_bridge::Secret;
+use pariti_bridge::config::{DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_WS_URL};
+use pariti_bridge::gemini::GeminiConnector;
 use serde_json::json;
 use tokio::net::{TcpStream, lookup_host};
 

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 940" width="1480" height="940" font-family="Helvetica, Arial, sans-serif" fill="#111111">
   <rect x="0" y="0" width="1480" height="940" fill="#ffffff"/>
 
-  <text x="30" y="40" font-size="22">Haggle voice bridge in Rust: the path of the audio and where the time goes</text>
+  <text x="30" y="40" font-size="22">Pariti voice bridge in Rust: the path of the audio and where the time goes</text>
   <text x="30" y="62" font-size="13" fill="#555555">Draft for review. Numbers come from vendor docs or are targets. Nothing here is measured yet.</text>
 
   <!-- 1. Live path -->

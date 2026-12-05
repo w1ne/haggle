@@ -1,4 +1,4 @@
-# Caddy in front of haggle-bridge on the same host.
+# Caddy in front of pariti-bridge on the same host.
 # Replace bridge.example.com with your DNS name; its A or AAAA record must point at this
 # host. Caddy gets and renews the TLS certificate itself. Open ports 80 (certificate
 # check and redirect) and 443 (Twilio, wss). Do not open port 8787.

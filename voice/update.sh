@@ -7,6 +7,6 @@ cd voice
 docker compose pull -q server agent
 for s in server agent; do
   running=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q "$s")" 2>/dev/null || true)
-  latest=$(docker image inspect -f '{{.Id}}' "ghcr.io/w1ne/haggle-$s:latest")
+  latest=$(docker image inspect -f '{{.Id}}' "ghcr.io/w1ne/pariti-$s:latest")
   [ "$running" = "$latest" ] || docker compose up -d --no-deps --force-recreate "$s"
 done

@@ -10,7 +10,7 @@ use common::{
     Bridge, MockConnection, MockGemini, Phone, PhoneEvent, is_audio, media_payload,
     model_audio_level, start_bridge,
 };
-use haggle_bridge::audio::mulaw;
+use pariti_bridge::audio::mulaw;
 use serde_json::{Value, json};
 
 const LOUD: i16 = 3_000;

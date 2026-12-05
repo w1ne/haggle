@@ -39,7 +39,7 @@ type Lane = {
 type Feed = { kind: "step" | "search" | "note"; text: string };
 type Saved = { extraction: Extraction; audit: Audit; lanes: Lane[] };
 
-const KEY = "haggle:v2";
+const KEY = "pariti:v2";
 const EX = money(exampleExtraction, exampleAudit);
 const exFmt = (n: number) =>
   new Intl.NumberFormat("en", {

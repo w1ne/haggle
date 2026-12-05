@@ -1,10 +1,10 @@
 # Install: see bridge/README.md, "Deploy on a server".
-#   /usr/local/bin/haggle-bridge   the binary
-#   /etc/haggle-bridge/env         the settings, owner root, mode 600
-# Check the sandbox after a change: systemd-analyze security haggle-bridge
+#   /usr/local/bin/pariti-bridge   the binary
+#   /etc/pariti-bridge/env         the settings, owner root, mode 600
+# Check the sandbox after a change: systemd-analyze security pariti-bridge
 
 [Unit]
-Description=Haggle phone bridge (Twilio Media Streams to Gemini Live)
+Description=Pariti phone bridge (Twilio Media Streams to Gemini Live)
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=60
@@ -12,7 +12,7 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/haggle-bridge
+ExecStart=/usr/local/bin/pariti-bridge
 # Caddy on the same host terminates TLS and proxies to this address.
 # A LISTEN_ADDR line in the env file overrides this one.
 Environment=LISTEN_ADDR=127.0.0.1:8787
@@ -20,7 +20,7 @@ Environment=LISTEN_ADDR=127.0.0.1:8787
 # root is enough; the service user cannot read the file itself.
 # The binary takes its secrets from environment variables. LoadCredential= would keep
 # them out of the environment, but the binary does not read credential files.
-EnvironmentFile=/etc/haggle-bridge/env
+EnvironmentFile=/etc/pariti-bridge/env
 Restart=on-failure
 RestartSec=2s
 # A stop ends the calls that are in progress.

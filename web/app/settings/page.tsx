@@ -7,7 +7,7 @@ type Account = {
   voices: string[];
   settings: { voice?: string; language?: string };
   memory: string[];
-  chat: { who: "you" | "haggle"; text: string }[];
+  chat: { who: "you" | "pariti"; text: string }[];
   document: string | null;
   integrations: { name: string; state: "connected" | "waiting"; detail: string }[];
   error?: string;

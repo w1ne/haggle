@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use haggle_bridge::{Config, serve};
+use pariti_bridge::{Config, serve};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;

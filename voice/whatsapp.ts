@@ -88,7 +88,7 @@ export function account(from: string) {
     settings: c?.settings ?? {},
     memory: c?.memory ?? [],
     chat: (c?.history ?? [])
-      .map((t) => ({ who: t.role === "user" ? "you" : "haggle", text: t.parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join("\n").trim() }))
+      .map((t) => ({ who: t.role === "user" ? "you" : "pariti", text: t.parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join("\n").trim() }))
       .filter((t) => t.text),
     document: c?.extraction ? `${c.extraction.title} from ${c.extraction.vendor.name}` : null,
   };

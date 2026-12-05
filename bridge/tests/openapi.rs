@@ -9,7 +9,7 @@ use serde_json::Value;
 const REGENERATE: &str = "cd bridge && cargo run --quiet --bin print-openapi > openapi.json";
 
 fn generated() -> String {
-    haggle_bridge::openapi_json().unwrap()
+    pariti_bridge::openapi_json().unwrap()
 }
 
 #[test]

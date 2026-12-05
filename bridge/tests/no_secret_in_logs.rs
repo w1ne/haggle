@@ -1,4 +1,4 @@
-//! Runs the `haggle-bridge` binary with `RUST_LOG=trace` and checks that no secret
+//! Runs the `pariti-bridge` binary with `RUST_LOG=trace` and checks that no secret
 //! reaches its output, also not through the log records of dependencies.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -64,7 +64,7 @@ impl Drop for BridgeProcess {
 }
 
 fn start_bridge_binary(gemini_url: &str) -> BridgeProcess {
-    let child = Command::new(env!("CARGO_BIN_EXE_haggle-bridge"))
+    let child = Command::new(env!("CARGO_BIN_EXE_pariti-bridge"))
         .env_clear()
         .env("RUST_LOG", "trace")
         .env("NO_COLOR", "1")

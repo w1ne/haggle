@@ -104,7 +104,7 @@ mod tests {
     fn pieces_from_one_speaker_join_into_one_line() {
         let mut call = record();
         call.append_transcript(Speaker::Agent, "Hello, ");
-        call.append_transcript(Speaker::Agent, "this is Haggle.");
+        call.append_transcript(Speaker::Agent, "this is Pariti.");
         call.append_transcript(Speaker::Them, "Hi.");
         call.append_transcript(Speaker::Agent, "Bye.");
         let lines: Vec<(Speaker, &str)> = call
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                (Speaker::Agent, "Hello, this is Haggle."),
+                (Speaker::Agent, "Hello, this is Pariti."),
                 (Speaker::Them, "Hi."),
                 (Speaker::Agent, "Bye."),
             ]

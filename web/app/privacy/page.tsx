@@ -31,8 +31,8 @@ export default function Privacy() {
       <h2 className="mt-8 text-xl font-medium text-white">Contact</h2>
       <p className="mt-3">
         Open an issue at{" "}
-        <a className="underline" href="https://github.com/w1ne/haggle">
-          github.com/w1ne/haggle
+        <a className="underline" href="https://github.com/w1ne/pariti">
+          github.com/w1ne/pariti
         </a>
         .
       </p>

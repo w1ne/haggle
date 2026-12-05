@@ -35,7 +35,7 @@ pub(crate) async fn send_follow_up(
     };
     let to = format!("whatsapp:{}", brief.to);
     let body = format!(
-        "Haggle here. From our call: {}\n\nSend me a photo or PDF of the document and I'll start.",
+        "Pariti here. From our call: {}\n\nSend me a photo or PDF of the document and I'll start.",
         outcome.summary()
     );
     if let Err(error) = twilio

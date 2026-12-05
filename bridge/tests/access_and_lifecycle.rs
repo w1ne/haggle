@@ -11,7 +11,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::post;
 use common::{MockGemini, Phone, PhoneEvent, SECRET, start_bridge};
-use haggle_bridge::twilio::signature;
+use pariti_bridge::twilio::signature;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -212,7 +212,7 @@ async fn the_voice_webhook_checks_the_twilio_signature() {
     let instruction = setup["setup"]["systemInstruction"]["parts"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(instruction.starts_with("You are Haggle"));
+    assert!(instruction.starts_with("You are Pariti"));
 
     let id = twiml
         .split("value=\"")

@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use clap::Parser;
 use futures_util::{SinkExt as _, StreamExt as _};
-use haggle_bridge::audio::mulaw;
+use pariti_bridge::audio::mulaw;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval};

@@ -23,9 +23,9 @@ jobs:
           context: .
           file: voice/Dockerfile
           push: true
-          tags: ghcr.io/w1ne/haggle-server:latest
+          tags: ghcr.io/w1ne/pariti-server:latest
       - uses: docker/build-push-action@v6
         with:
           context: voice/agent
           push: true
-          tags: ghcr.io/w1ne/haggle-agent:latest
+          tags: ghcr.io/w1ne/pariti-agent:latest

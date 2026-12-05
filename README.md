@@ -4,7 +4,7 @@ An AI agent that negotiates contracts and quotes for you. Call it or message it 
 
 Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
-- Website: https://pariti.co (also https://haggle.shylenkoa.workers.dev)
+- Website: https://pariti.co (also https://pariti.shylenkoa.workers.dev)
 - WhatsApp: +1 555 653 0920 (Meta test number, only for phones on its allowed list)
 
 ## Product direction (December 2026)
@@ -69,7 +69,7 @@ flowchart LR
   end
   meta[Meta WhatsApp Cloud API]
   twilio[Twilio phone line]
-  bridge[bridge/ haggle-bridge<br/>Rust phone bridge,<br/>not deployed yet]
+  bridge[bridge/ pariti-bridge<br/>Rust phone bridge,<br/>not deployed yet]
   flash[Gemini Flash<br/>text, search, documents]
   live[Gemini Live<br/>speech]
 

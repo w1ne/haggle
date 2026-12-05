@@ -655,7 +655,7 @@ wheels = [
 ]
 
 [[package]]
-name = "haggle-voice-agent"
+name = "pariti-voice-agent"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

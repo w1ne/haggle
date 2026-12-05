@@ -23,3 +23,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 53f45abe9550f62856af4475880e0a77
+      # The Worker's secrets come from the repository's secrets.
+      - run: node -e 'console.log(JSON.stringify({GEMINI_API_KEY:process.env.G,VOICE_SECRET:process.env.V}))' | npx wrangler secret bulk
+        env:
+          G: ${{ secrets.GEMINI_API_KEY }}
+          V: ${{ secrets.VOICE_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 53f45abe9550f62856af4475880e0a77

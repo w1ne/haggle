@@ -1,5 +1,5 @@
 [package]
-name = "haggle-bridge"
+name = "pariti-bridge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
@@ -7,11 +7,11 @@ description = "Phone call audio bridge between Twilio Media Streams and the Gemi
 publish = false
 
 [lib]
-name = "haggle_bridge"
+name = "pariti_bridge"
 path = "src/lib.rs"
 
 [[bin]]
-name = "haggle-bridge"
+name = "pariti-bridge"
 path = "src/main.rs"
 
 [[bin]]

@@ -21,7 +21,7 @@ const VOICE_SECRET_SCHEME: &str = "voice_secret";
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "Haggle phone bridge",
+        title = "Pariti phone bridge",
         description = "Places and answers phone calls in which a voice model talks for a \
             customer. Clients start calls and read the transcript, the outcome and latency \
             statistics; Twilio carries the call audio.",

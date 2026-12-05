@@ -1,8 +1,8 @@
-# haggle-bridge
+# pariti-bridge
 
 ## 1. What this is
 
-`haggle-bridge` is a Rust server that connects a phone call to the Gemini Live API. Twilio streams the call audio to the bridge over a WebSocket, the bridge passes it to the model, and the model's spoken answer goes back to the phone. It replaces the call path of `voice/server.ts` and adds a model session that opens while the phone rings, a choice of two turn modes, and latency histograms.
+`pariti-bridge` is a Rust server that connects a phone call to the Gemini Live API. Twilio streams the call audio to the bridge over a WebSocket, the bridge passes it to the model, and the model's spoken answer goes back to the phone. It replaces the call path of `voice/server.ts` and adds a model session that opens while the phone rings, a choice of two turn modes, and latency histograms.
 
 It does not do WhatsApp chats and it has no OpenAI provider. Both stay in `voice/`. After an inbound call, the bridge sends one WhatsApp follow-up message, as `voice/server.ts` does.
 
@@ -47,7 +47,7 @@ cargo test
 cargo build --release
 ```
 
-This makes three binaries in `target/release/`: `haggle-bridge` (the server), `fake-phone` and `region-probe`.
+This makes three binaries in `target/release/`: `pariti-bridge` (the server), `fake-phone` and `region-probe`.
 
 Set the variables. Fill in `VOICE_SECRET` and `GEMINI_API_KEY`, and keep the Twilio lines commented out. The binary does not read `.env` itself, so export the file into the shell:
 
@@ -60,7 +60,7 @@ set -a; source .env; set +a
 Start the server. With no Twilio variables it starts in "no carrier" mode and says so in its first log line. `POST /call` then opens the model session and places no call.
 
 ```sh
-./target/release/haggle-bridge
+./target/release/pariti-bridge
 ```
 
 Make a Hungarian test file on macOS, in a second terminal. The fake phone needs mono 16-bit PCM at 8 kHz. It starts to stream the file when the call starts, so the `[[slnc 6000]]` command puts 6 seconds of silence first, and the greeting can finish before the "callee" talks.
@@ -117,17 +117,17 @@ The server keeps calls in memory only. A restart loses the call records and the 
 Build on the server (or build for its CPU with `docker buildx build --platform linux/amd64`):
 
 ```sh
-git clone <repository url> haggle
-cd haggle
-docker build -t haggle-bridge bridge/
+git clone <repository url> pariti
+cd pariti
+docker build -t pariti-bridge bridge/
 ```
 
-Put the settings in `/etc/haggle-bridge/env` (owner root, mode 600; option B, step 2). The Docker client reads this file, so run it with `sudo`. In the container, keep `LISTEN_ADDR` at its default `0.0.0.0:8787`, and publish the port on the loopback address only:
+Put the settings in `/etc/pariti-bridge/env` (owner root, mode 600; option B, step 2). The Docker client reads this file, so run it with `sudo`. In the container, keep `LISTEN_ADDR` at its default `0.0.0.0:8787`, and publish the port on the loopback address only:
 
 ```sh
-sudo docker run -d --name haggle-bridge --restart unless-stopped \
-  --env-file /etc/haggle-bridge/env -p 127.0.0.1:8787:8787 haggle-bridge
-sudo docker logs haggle-bridge
+sudo docker run -d --name pariti-bridge --restart unless-stopped \
+  --env-file /etc/pariti-bridge/env -p 127.0.0.1:8787:8787 pariti-bridge
+sudo docker logs pariti-bridge
 ```
 
 Then install Caddy on the host as in option B, steps 4 and 5. The image has no shell and no curl, so it has no Docker `HEALTHCHECK`; check `GET /healthz` from the host.
@@ -141,18 +141,18 @@ On Debian or Ubuntu:
    ```sh
    sudo apt install --yes build-essential git curl
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   git clone <repository url> haggle
-   cd haggle/bridge
-   cargo build --release --locked --bin haggle-bridge
-   sudo install -m 755 target/release/haggle-bridge /usr/local/bin/haggle-bridge
+   git clone <repository url> pariti
+   cd pariti/bridge
+   cargo build --release --locked --bin pariti-bridge
+   sudo install -m 755 target/release/pariti-bridge /usr/local/bin/pariti-bridge
    ```
 
 2. Put the settings in place. Fill in the file first (section 5 for Twilio):
 
    ```sh
-   sudo install -d -m 700 /etc/haggle-bridge
-   sudo install -m 600 .env.example /etc/haggle-bridge/env
-   sudo nano /etc/haggle-bridge/env
+   sudo install -d -m 700 /etc/pariti-bridge
+   sudo install -m 600 .env.example /etc/pariti-bridge/env
+   sudo nano /etc/pariti-bridge/env
    ```
 
    The unit sets `LISTEN_ADDR=127.0.0.1:8787`. Do not set `LISTEN_ADDR` in this file.
@@ -160,14 +160,14 @@ On Debian or Ubuntu:
 3. Install and start the service:
 
    ```sh
-   sudo install -m 644 deploy/haggle-bridge.service /etc/systemd/system/haggle-bridge.service
+   sudo install -m 644 deploy/pariti-bridge.service /etc/systemd/system/pariti-bridge.service
    sudo systemctl daemon-reload
-   sudo systemctl enable --now haggle-bridge
-   journalctl -u haggle-bridge -f
-   sudo systemd-analyze security haggle-bridge
+   sudo systemctl enable --now pariti-bridge
+   journalctl -u pariti-bridge -f
+   sudo systemd-analyze security pariti-bridge
    ```
 
-   The unit runs the binary as a new unprivileged user with an empty capability set, a read-only file system, no core dumps and a system call filter. After a change to the settings: `sudo systemctl restart haggle-bridge`. A restart ends the calls in progress.
+   The unit runs the binary as a new unprivileged user with an empty capability set, a read-only file system, no core dumps and a system call filter. After a change to the settings: `sudo systemctl restart pariti-bridge`. A restart ends the calls in progress.
 
 4. Install Caddy from its official package. The commands are on <https://caddyserver.com/docs/install>. The package runs Caddy as the systemd service `caddy`.
 
