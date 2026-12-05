@@ -58,3 +58,7 @@ The site has a "Talk to Haggle" button (Gemini Live in the browser, `web/app/tal
 WhatsApp voice calls to the number are answered by `voice/agent/bot.py`, built on [Pipecat](https://github.com/pipecat-ai/pipecat): its WhatsApp transport takes the call and runs Gemini Live. Start it with `cd voice/agent && uv run --env-file ../.env bot.py`. Instructions, memory and tools stay in `voice/server.ts`, shared with the chat.
 
 Plain-language rules (`voice/plain.ts`, `web/lib/plain.ts`) are adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
+
+## Phone bridge in Rust (`bridge/`)
+
+`bridge/` is a Rust server that replaces the phone call path of `voice/server.ts`: Twilio Media Streams to Gemini Live, with the model session opened while the phone rings. WhatsApp and the OpenAI provider stay in `voice/`. Its tests need no Twilio account and no Gemini key, and a fake phone replaces the call for local runs. Build, run, deploy and Twilio setup: `bridge/README.md`.
