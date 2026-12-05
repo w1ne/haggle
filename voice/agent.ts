@@ -350,7 +350,7 @@ const google = createGoogleGenerativeAI({ apiKey: env("GEMINI_API_KEY") });
 const agent = new Agent({
   id: "pariti",
   name: "Pariti",
-  instructions: () => `${SYSTEM}\n\nNow: ${new Date().toISOString().slice(0, 16)} UTC.`,
+  instructions: () => `${SYSTEM}\n\nNow: ${new Date().toISOString().slice(0, 16)} UTC. Their time zone is ${env("GOOGLE_TZ", "Europe/Budapest")} unless they say otherwise.`,
   model: google(env("GEMINI_TEXT_MODEL", "gemini-flash-latest")),
   memory,
   tools: async ({ requestContext }) => ({ ...TOOLS, ...(await googleTools((requestContext.get("who") as Who).from).catch(() => ({}))) }),

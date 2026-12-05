@@ -32,7 +32,10 @@ export async function googleStartUrl(t: string) {
   const n = linkOwner(t);
   if (!n || !A.googleOn()) return null;
   const exp = Math.floor(Date.now() / 1000) + 600;
-  return A.connectLink(n, A.TOOLKITS[0], callback(`g.${n}.${exp}.${sign("g" + n, exp)}`));
+  const have = await A.connections(n);
+  const next = A.TOOLKITS.find((t) => !have[t]);
+  if (!next) return `${settingsLink(n)}&google=connected`; // all three are connected already
+  return A.connectLink(n, next, callback(`g.${n}.${exp}.${sign("g" + n, exp)}`));
 }
 // Back from Composio: check the state. If a toolkit is still missing, send them to its sign-in page;
 // when all three are connected, give back a fresh settings link.
