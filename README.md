@@ -63,6 +63,7 @@ There are four ways in, and one agent behind them.
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
   - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
+  - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Haggle call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
 
@@ -107,7 +108,7 @@ Deploys need no access to the server. A push to `main` deploys the website and b
 ## What is real, what is not yet
 
 - Real and tested: document reading, web research, the audit, the drafted messages, reply rounds, the chat agent with memory (simulated conversations), sending a WhatsApp message through Meta.
-- Tested only against a stand-in for Meta: answering a WhatsApp call with Pipecat (the caller heard the Hungarian greeting).
+- Tested only against a stand-in for Meta: answering a WhatsApp call and placing one with Pipecat (the other end heard the agent speak).
 - Not tested by a person yet: a real WhatsApp chat and call, "Talk to Haggle" with a real microphone.
 - Waiting: phone calls. The Twilio account is in identity review and owns no number.
 - Manual: the customer forwards messages to the other side and pastes or forwards the answers.

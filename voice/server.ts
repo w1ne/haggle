@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { PLAIN } from "./plain.ts";
-import { VOICE_TOOLS, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICE_TOOLS, graph, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -25,6 +25,7 @@ type Brief = { to: string; customer: string; job: string; email?: string; bestOf
   asks?: string[]; // contract changes to ask for; when set, the call is about terms, not a price
   inbound?: boolean; // the customer rang us: listen to what they need instead of calling a business
   context?: string; // what we already found in this customer's document
+  language?: string; // for a call we place: the language to speak
   memory?: string; // what we know about this person from earlier chats and calls
   chat?: boolean; // the call can also write into the customer's WhatsApp chat
 };
@@ -62,7 +63,7 @@ function instructions(b: Brief) {
     ].join("\n");
   return [
     `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
-    `Speak only ${LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
+    `Speak only ${b.language ?? LANGUAGE}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
     `Your very first sentence must say that you are an artificial intelligence assistant calling on behalf of ${b.customer}, and that written notes of this call are being taken. If asked, confirm again that you are an AI.`,
     `Why you are calling: ${b.job}`,
     b.asks?.length
@@ -283,11 +284,75 @@ async function dial(brief: Omit<Brief, "provider">, onDone?: Call["onDone"]) {
   return id;
 }
 
+// ---- Calling the other side on WhatsApp. Meta allows it only after that person agreed to be called.
+type Outbound = { brief: Omit<Brief, "provider">; report: (text: string) => void };
+const asked = new Map<string, Outbound>(); // their number -> the call waiting for their yes
+const placed = new Map<string, Outbound["report"]>(); // call reference -> where the result goes
+const AGENT = env("AGENT_URL", "http://127.0.0.1:8788");
+
+async function whatsappCall(o: Outbound) {
+  const hungarian = o.brief.to.replace(/\D/g, "").startsWith("36");
+  const ref = randomUUID();
+  placed.set(ref, o.report);
+  const res = await fetch(`${AGENT}/dial`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-voice-secret": SECRET },
+    body: JSON.stringify({
+      to: o.brief.to.replace(/\D/g, ""),
+      ref,
+      instructions: instructions({ ...o.brief, provider: "gemini", language: hungarian ? "Hungarian" : "English" }),
+      language: hungarian ? "hu-HU" : "en-US",
+      tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }],
+    }),
+  });
+  if (!res.ok) {
+    placed.delete(ref);
+    throw new Error(`The WhatsApp call could not start: ${(await res.text()).slice(0, 200)}`);
+  }
+}
+
+// Rings them on WhatsApp if they agreed to it; otherwise asks them. False: WhatsApp cannot reach this number.
+async function viaWhatsapp(o: Outbound): Promise<string | false> {
+  if (!env("META_PHONE_ID")) return false;
+  const to = o.brief.to.replace(/\D/g, "");
+  let may: any;
+  try {
+    may = await graph(`call_permissions?user_wa_id=${to}`);
+  } catch {
+    return false;
+  }
+  const can = (name: string) => may.actions?.find((a: any) => a.action_name === name)?.can_perform_action;
+  if (can("start_call")) {
+    await whatsappCall(o);
+    return "The WhatsApp call is being placed. The customer gets the result when it ends.";
+  }
+  try {
+    await graph("messages", {
+      recipient_type: "individual",
+      to,
+      type: "interactive",
+      interactive: {
+        type: "call_permission_request",
+        action: { name: "call_permission_request" },
+        body: { text: `${o.brief.customer} asked Haggle, an AI assistant, to talk to you about: ${o.brief.job} May it call you here on WhatsApp?` },
+      },
+    });
+  } catch (e) {
+    return `Not called. WhatsApp only lets you ask someone for a call after they wrote to this number in the last 24 hours (${e instanceof Error ? e.message : "refused"}). Tell the customer to ask the other side to send any message to this WhatsApp number, then try again.`;
+  }
+  asked.set(to, o);
+  return "A call request was sent to them on WhatsApp. The call starts by itself when they tap allow. Tell the customer that.";
+}
+
 // What the WhatsApp agent may do on the phone.
 const phone: Phone = {
   callCustomer: (to) => dial({ to, customer: "", job: "", inbound: true }),
-  callOtherSide: (b, report) =>
-    dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`)),
+  async callOtherSide(b, report) {
+    const said = await viaWhatsapp({ brief: b, report });
+    if (said) return said;
+    await dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`));
+    return "The call is being placed. The customer gets the result when it ends.";
+  },
 };
 
 const json = (res: ServerResponse, code: number, body: unknown) =>
@@ -329,6 +394,14 @@ const server = createServer(async (req, res) => {
       if (!metaSigned(raw, String(req.headers["x-hub-signature-256"] ?? ""))) return json(res, 403, {});
       res.writeHead(200).end();
       const body = JSON.parse(raw || "{}");
+      // The other side answered "may Haggle call you?".
+      for (const r of metaCallReplies(body)) {
+        const o = asked.get(r.from);
+        if (!o) continue;
+        asked.delete(r.from);
+        if (r.yes) whatsappCall(o).catch((e) => o.report(e instanceof Error ? e.message : "The call could not start."));
+        else o.report("They declined the call on WhatsApp.");
+      }
       for (const p of metaMessages(body)) whatsapp(p, metaSend, phone).catch((e) => console.error("whatsapp", e));
       // A voice call to our WhatsApp number: the voice agent (agent/bot.py, Pipecat) answers it.
       if (body.entry?.some((e: any) => e.changes?.some((ch: any) => ch.value?.calls?.length)))
@@ -353,7 +426,15 @@ const server = createServer(async (req, res) => {
       }
       let raw = "";
       for await (const chunk of req) raw += chunk;
-      const { from = "", name = "", args = {} } = JSON.parse(raw || "{}");
+      const { from = "", name = "", args = {}, ref = "" } = JSON.parse(raw || "{}");
+      if (ref) {
+        // A call we placed: its result goes to the customer who asked for it.
+        const report = placed.get(ref);
+        placed.delete(ref);
+        if (name === "call_failed") report?.(`The WhatsApp call did not connect: ${args.reason ?? "no answer"}.`);
+        else report?.(`The call ended. ${args.summary ?? ""}${args.next_step ? `\nNext step: ${args.next_step}` : ""}`);
+        return json(res, 200, { result: "ok", hangup: true });
+      }
       if (name !== OUTCOME.name)
         return json(res, 200, { result: await voiceAct(from, name, args, metaSend).catch((e) => `Failed: ${e instanceof Error ? e.message : e}`) });
       if (from && args.summary) {

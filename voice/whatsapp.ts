@@ -150,11 +150,36 @@ export function metaSigned(raw: string, signature: string) {
 }
 
 // Turns Meta's webhook body into the same fields Twilio sends, one set per message.
+// One call to Meta's Graph API for our number. Throws Meta's own message on refusal.
+export async function graph(path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${GRAPH}/${env("META_PHONE_ID")}/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${env("META_TOKEN")}`, "Content-Type": "application/json" },
+    body: body ? JSON.stringify({ messaging_product: "whatsapp", ...body }) : undefined,
+  });
+  const out = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok) throw new Error(out.error?.error_user_msg ?? out.error?.message ?? `Meta answered ${res.status}`);
+  return out;
+}
+
+// Answers to "may Haggle call you?": who answered, and whether they said yes.
+export function metaCallReplies(body: any): { from: string; yes: boolean }[] {
+  const out = [];
+  for (const e of body?.entry ?? [])
+    for (const ch of e.changes ?? [])
+      for (const m of ch.value?.messages ?? []) {
+        const r = m.interactive?.call_permission_reply;
+        if (r) out.push({ from: String(m.from), yes: r.response === "accept" });
+      }
+  return out;
+}
+
 export function metaMessages(body: any): Record<string, string>[] {
   const out: Record<string, string>[] = [];
   for (const e of body?.entry ?? [])
     for (const ch of e.changes ?? [])
       for (const m of ch.value?.messages ?? []) {
+        if (m.interactive?.call_permission_reply) continue; // handled by the server, not the chat agent
         const file = m.image ?? m.document ?? m.audio;
         out.push({
           From: m.from,
@@ -269,7 +294,7 @@ export type Phone = {
   callOtherSide(
     brief: { to: string; customer: string; job: string; asks: string[] },
     report: (text: string) => void,
-  ): Promise<unknown>;
+  ): Promise<string>; // what to tell the chat agent about the call
 };
 
 const TOOLS = [
@@ -422,7 +447,7 @@ async function act(c: Chat, name: string, input: any, from: string, send: Send, 
     return "Their phone is ringing.";
   }
   if (name === "call_other_side") {
-    await phone.callOtherSide(
+    return await phone.callOtherSide(
       {
         to: String(input.phone).replace(/[^\d+]/g, ""),
         customer: String(input.customer_name),
@@ -431,7 +456,6 @@ async function act(c: Chat, name: string, input: any, from: string, send: Send, 
       },
       (t) => void send(from, t),
     );
-    return "The call is being placed. The customer gets the result when it ends.";
   }
   return "FAILED: unknown tool.";
 }

@@ -25,7 +25,9 @@ from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
-from pipecat.transports.whatsapp.api import WhatsAppWebhookRequest
+from aiortc import RTCSessionDescription
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.whatsapp.api import WhatsAppApi, WhatsAppWebhookRequest
 from pipecat.transports.whatsapp.client import WhatsAppClient
 
 SERVER = os.environ.get("SERVER_URL", "http://127.0.0.1:8787")
@@ -40,11 +42,12 @@ class Gemini(GeminiLiveLLMService):
         return v is not None and v[0] >= 3
 
 
-async def talk(connection, call, http: aiohttp.ClientSession):
-    """One call: fetch what we know about the caller, then run the conversation."""
-    caller = call.from_ or ""
-    async with http.get(f"{SERVER}/voice/brief", params={"from": caller}, headers=SECRET) as r:
-        brief = await r.json()
+async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict | None = None):
+    """One call. A caller's brief comes from the server; a call we placed brings its own."""
+    ref = (brief or {}).get("ref")
+    if brief is None:
+        async with http.get(f"{SERVER}/voice/brief", params={"from": caller}, headers=SECRET) as r:
+            brief = await r.json()
 
     llm = Gemini(
         api_key=os.environ["GEMINI_API_KEY"],
@@ -72,7 +75,7 @@ async def talk(connection, call, http: aiohttp.ClientSession):
     task = PipelineTask(Pipeline([transport.input(), pair.user(), llm, transport.output(), pair.assistant()]))
 
     async def tool(p: FunctionCallParams):
-        body = {"from": caller, "name": p.function_name, "args": dict(p.arguments or {})}
+        body = {"from": caller, "name": p.function_name, "args": dict(p.arguments or {}), "ref": ref}
         async with http.post(f"{SERVER}/voice/tool", json=body, headers=SECRET) as r:
             out = await r.json()
         await p.result_callback(out)
@@ -104,17 +107,72 @@ async def main():
     )
     calls: set[asyncio.Task] = set()
 
-    async def on_call(connection, call):
-        t = asyncio.create_task(talk(connection, call, http))
+    def start(connection, number, brief=None):
+        t = asyncio.create_task(talk(connection, number, http, brief))
         calls.add(t)
         t.add_done_callback(calls.discard)
+
+    async def on_call(connection, call):
+        start(connection, call.from_ or "")
+
+    # Calls we place. Meta takes our WebRTC offer, rings the person, and posts their answer to the webhook.
+    ringing: dict[str, tuple[SmallWebRTCConnection, dict]] = {}
+    graph = f"{WhatsAppApi.BASE_URL}{os.environ['META_PHONE_ID']}/calls"
+    auth = {"Authorization": f"Bearer {os.environ['META_TOKEN']}"}
+
+    async def failed(brief: dict, reason: str):
+        body = {"from": brief["to"], "name": "call_failed", "args": {"reason": reason}, "ref": brief["ref"]}
+        async with http.post(f"{SERVER}/voice/tool", json=body, headers=SECRET):
+            pass
+
+    async def dial(req: web.Request):
+        if req.headers.get("x-voice-secret") != SECRET["x-voice-secret"]:
+            return web.json_response({}, status=401)
+        brief = await req.json()
+        connection = SmallWebRTCConnection(whatsapp._ice_servers)
+        connection.pc.addTransceiver("audio", direction="sendrecv")
+        await connection.pc.setLocalDescription(await connection.pc.createOffer())
+        offer = whatsapp._filter_sdp_for_whatsapp(connection.pc.localDescription.sdp)
+        body = {"messaging_product": "whatsapp", "to": brief["to"], "action": "connect", "session": {"sdp_type": "offer", "sdp": offer}}
+        async with http.post(graph, json=body, headers=auth) as r:
+            out = await r.json()
+        if "calls" not in out:
+            await connection.disconnect()
+            return web.json_response(out, status=502)
+        ringing[out["calls"][0]["id"]] = (connection, brief)
+        return web.json_response({"ok": True})
+
+    async def ours(body: dict) -> bool:
+        """Handle webhook events of calls we placed. True if this webhook was about one."""
+        mine = False
+        for entry in body.get("entry", []):
+            for change in entry.get("changes", []):
+                for call in change.get("value", {}).get("calls", []):
+                    if call.get("id") not in ringing:
+                        continue
+                    mine = True
+                    connection, brief = ringing[call["id"]]
+                    if call.get("event") == "connect":
+                        await connection.pc.setRemoteDescription(RTCSessionDescription(sdp=call["session"]["sdp"], type="answer"))
+                        brief["answered"] = True
+                        whatsapp._ongoing_calls_map[call["id"]] = connection
+                        start(connection, brief["to"], brief)
+                    elif call.get("event") == "terminate":
+                        del ringing[call["id"]]
+                        whatsapp._ongoing_calls_map.pop(call["id"], None)
+                        await connection.disconnect()
+                        if not brief.get("answered"):
+                            await failed(brief, "they did not pick up")
+        return mine
 
     async def webhook(req: web.Request):
         # Already checked as coming from Meta by the main server; only it may post here.
         if req.headers.get("x-voice-secret") != SECRET["x-voice-secret"]:
             return web.json_response({}, status=401)
         try:
-            await whatsapp.handle_webhook_request(WhatsAppWebhookRequest(**await req.json()), on_call)
+            body = await req.json()
+            if not await ours(body):
+                await whatsapp.handle_webhook_request(WhatsAppWebhookRequest(**body), on_call)
         except Exception as e:
             logger.error(f"call webhook: {e}")
             return web.json_response({"error": str(e)}, status=500)
@@ -122,6 +180,7 @@ async def main():
 
     app = web.Application()
     app.router.add_post("/call", webhook)
+    app.router.add_post("/dial", dial)
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("AGENT_PORT", "8788"))
