@@ -5,8 +5,9 @@
 // The person is the seeded DEMO person (scripts/seed-demo.ts); chats go to voice/.data/fake-meta-chats.json.
 //
 //   node scripts/fake-meta.ts                 type messages yourself (see "help")
-//   node scripts/fake-meta.ts demo            my deals → pick Yettel → Negotiate → Approve
+//   node scripts/fake-meta.ts demo            my deals → pick Yettel → Negotiate → Write to them → Approve
 //   node scripts/fake-meta.ts edit            … → Edit → the change → Approve v2 → Cancel an old button
+//   node scripts/fake-meta.ts call            … → Negotiate → Call them → the number → call card → Approve call
 //   node scripts/fake-meta.ts busy            a tap on Approve while the agent is busy still works
 //   node scripts/fake-meta.ts text            the same flow on a channel without buttons (Twilio): numbered text
 //   add --hu for Hungarian, --raw for full JSON only, --live to use real Gemini (node --env-file=.env scripts/fake-meta.ts --live)
@@ -42,6 +43,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith("https://graph.facebook.com")) {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (!body) console.log(`\n${bold("← Pariti")} ${dim(`[GET] ${url.replace(/^https:\/\/graph\.facebook\.com(\/v[\d.]+)?/, "")}`)}`);
     if (body) {
       outbox.push(body);
       show(body);
@@ -79,7 +81,7 @@ async function post(message: Record<string, unknown>) {
     entry: [{ id: "FAKE_WABA", changes: [{ field: "messages", value: {
       messaging_product: "whatsapp",
       metadata: { display_phone_number: "15556530920", phone_number_id: "FAKE_PHONE_ID" },
-      contacts: [{ profile: { name: "Demo Dóra (DEMO)" }, wa_id: DEMO_NUMBER }],
+      contacts: [{ profile: { name: "Demo Dóra" }, wa_id: DEMO_NUMBER }],
       messages: [{ from: DEMO_NUMBER, id: `wamid.IN${++seq}`, timestamp: String(Math.floor(Date.now() / 1000)), ...message }],
     } }] }],
   });
@@ -118,9 +120,16 @@ async function settle(quiet = LIVE ? 6000 : 700) {
 }
 
 // ---- The scripted stand-in for Gemini. It only knows the demo flows.
-const DRAFTS: Record<string, string> = {
-  Yettel: "Tisztelt Yettel Ügyfélszolgálat!\n\nA hűségidőm lejárt, és havonta 9 990 Ft-ot fizetek a mobilcsomagomért. Szeretnék maradni, de a mostani ajánlataitok alapján ugyanezt olcsóbban is meg lehet kapni. Kérem, ajánljanak kedvezőbb díjat a jelenlegi csomagomra.\n\nKöszönöm,\nDemo Dóra",
-  n8n: "Hi n8n team,\n\nOur team plan renews on 28 December at €50 a month. We'd like to stay, but only at up to €40 a month. Can you offer that, or a smaller plan that fits our use?\n\nThanks,\nDemo Dóra",
+const DRAFTS: Record<string, { text: string; en?: string }> = {
+  Yettel: {
+    text: "Tisztelt Yettel Ügyfélszolgálat!\n\nA hűségidőm lejárt, és havonta 9 990 Ft-ot fizetek a mobilcsomagomért. Szeretnék maradni, de új ügyfélként ugyanezt olcsóbban kapnám meg. Kérem, ajánljanak kedvezőbb díjat a jelenlegi csomagomra.\n\nKöszönöm,\nDemo Dóra",
+    en: "Dear Yettel Customer Service, my loyalty period has ended and I pay 9 990 Ft a month for my mobile plan. I'd like to stay, but as a new customer I would get the same for less. Please offer me a better price on my current plan. Thank you, Demo Dóra",
+  },
+  n8n: { text: "Hi n8n team,\n\nOur team plan renews on 28 December at €50 a month. We'd like to stay, but only at up to €40 a month. Can you offer that, or a smaller plan that fits our use?\n\nThanks,\nDemo Dóra" },
+};
+// The demo's change, worked into the text the way the real model is asked to (no PS).
+const CHANGES: Record<string, { find: string; hu: string; en: string }> = {
+  "customer for 6 years": { find: "A hűségidőm lejárt,", hu: "Hat éve vagyok az ügyfeletek, a hűségidőm lejárt,", en: "I have been your customer for six years, my loyalty period has ended" },
 };
 let slowNext = false;
 async function stubModel(req: any) {
@@ -129,32 +138,35 @@ async function stubModel(req: any) {
   const said = (last?.parts ?? []).map((p: any) => p.text ?? "").join("");
   const reply = (parts: any[]) => ({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] });
   const call = (name: string, a: object) => ({ functionCall: { name, args: a } });
-  const hu = /Tárgyald le|Hungarian/.test(said) || HU;
+  const hu = /Írj nekik|Tárgyald le|Hungarian/.test(said) || HU;
+  const tag = hu ? "(modell-csonk)" : "(stub model)";
   if (slowNext) {
     slowNext = false;
     await new Promise((r) => setTimeout(r, 3000));
   }
   const fr = (last?.parts ?? []).find((p: any) => p.functionResponse)?.functionResponse;
-  if (fr) return reply([{ text: fr.name === "follow_up" ? (hu ? "(modell-csonk) Holnap rákérdezek, válaszoltak-e." : "(stub model) I'll check tomorrow whether they answered.") : "" }]);
+  if (fr) return reply([{ text: fr.name === "follow_up" ? `${tag} ${hu ? "Holnap rákérdezek, válaszoltak-e." : "I'll check tomorrow whether they answered."}` : "" }]);
   const deal = /deal #(\d+)/.exec(said)?.[1];
-  if (said.startsWith("[Tapped “") && /Negotiate|Tárgyald le/.test(said)) {
+  if (said.startsWith("[Tapped “") && /Write to them|Írj nekik/.test(said)) {
     const other = /deal #\d+ \([^,]+, ([^)]+)\)/.exec(said)?.[1] ?? "";
-    const text = DRAFTS[other] ?? `Hello ${other || "there"},\n\nI'd like to review the price of my plan before it continues. Can you offer a better rate?\n\nThanks,\nDemo Dóra`;
+    const d = DRAFTS[other] ?? { text: `Hello ${other || "there"},\n\nI'd like to review the price of my plan before it continues. Can you offer a better rate?\n\nThanks,\nDemo Dóra` };
     return reply([
-      { text: hu ? "(modell-csonk) A hűségidő lejárt, ez a legjobb pillanat: kérjük a mostani új ügyfeles árat. Itt a levél, nézd át." : "(stub model) Your loyalty period is over, so this is the moment: ask for the price new customers get. Here's the message, have a look." },
-      call("approve_draft", { deal_id: Number(deal), text }),
+      { text: `${tag} ${hu ? "A hűségidő lejárt, ez a legjobb pillanat: kérjük az új ügyfeles árat. Itt a levél, nézd át." : "Your loyalty period is over, so this is the moment: ask for the price new customers get. Here's the message, have a look."}` },
+      call("approve_draft", { deal_id: Number(deal), text: d.text, ...(d.en && !hu ? { translation: d.en } : {}) }),
     ]);
   }
   if (said.startsWith("[They tapped Edit")) {
     const original = said.split("):\n")[1]?.split("\n\nTheir change:")[0] ?? "";
     const change = /Their change: ([\s\S]*?)\nRewrite/.exec(said)?.[1] ?? "";
-    const sign = original.lastIndexOf("\n\n");
-    const text = `${original.slice(0, sign)}\n\n${hu ? "Megjegyzés: " : "PS: "}${change}${original.slice(sign)}`;
-    return reply([call("approve_draft", { deal_id: Number(deal), text })]);
+    const known = Object.entries(CHANGES).find(([k]) => change.toLowerCase().includes(k) || change.includes("6 éve"))?.[1];
+    const text = known ? original.replace(known.find, known.hu) : original;
+    const en = DRAFTS.Yettel.en!.replace("my loyalty period has ended", known?.en ?? "my loyalty period has ended");
+    return reply([call("approve_draft", { deal_id: Number(deal), text, ...(hu ? {} : { translation: en }) })]);
   }
   if (said.startsWith("[They approved draft")) return reply([call("follow_up", { deal_id: Number(deal), in_hours: 24, why: "Check whether they answered the approved message." })]);
-  if (said.startsWith("[")) return reply([{ text: `(stub model) ${said.slice(0, 120)}` }]);
-  return reply([{ text: `(stub model) You wrote: ${said.slice(0, 200)}` }]);
+  if (said.startsWith("[They approved the call")) return reply([{ text: `${tag} ${hu ? "Elküldtem nekik WhatsAppon a kérést, hogy felhívhassuk őket. Amint elfogadják, indul a hívás, és utána szólok." : "I've asked them on WhatsApp for permission to call. As soon as they tap allow, the call starts, and I'll tell you how it went."}` }]);
+  if (said.startsWith("[")) return reply([{ text: `${tag} ${said.slice(0, 120)}` }]);
+  return reply([{ text: `${tag} You wrote: ${said.slice(0, 200)}` }]);
 }
 
 // ---- Run
@@ -169,12 +181,22 @@ const flows: Record<string, () => Promise<void>> = {
     await step(() => say(HU ? "szerződéseim" : "my deals"));
     await step(() => tapOn("Yettel"));
     await step(() => tapOn(1)); // Negotiate
+    await step(() => tapOn(2)); // Write to them
     await step(() => tapOn(1)); // Approve
+  },
+  async call() {
+    await step(() => say(HU ? "szerződéseim" : "my deals"));
+    await step(() => tapOn("Yettel"));
+    await step(() => tapOn(1)); // Negotiate
+    await step(() => tapOn(1)); // Call them: no number on the deal yet
+    await step(() => say("+36 1 000 0000"));
+    await step(() => tapOn(1)); // Approve call
   },
   async edit() {
     await step(() => say(HU ? "szerződéseim" : "my deals"));
     await step(() => tapOn("Yettel"));
     await step(() => tapOn(1)); // Negotiate
+    await step(() => tapOn(2)); // Write to them
     const v1 = lastInteractive();
     await step(() => tapOn(2)); // Edit
     await step(() => say(HU ? "Írd bele, hogy 6 éve vagyok ügyfél." : "Say I've been a customer for 6 years."));
@@ -186,7 +208,8 @@ const flows: Record<string, () => Promise<void>> = {
   async busy() {
     await step(() => say(HU ? "szerződéseim" : "my deals"));
     await step(() => tapOn("n8n"));
-    await step(() => tapOn(1)); // Negotiate → draft with Approve
+    await step(() => tapOn(1)); // Negotiate
+    await step(() => tapOn(2)); // Write to them → draft with Approve
     const draft = lastInteractive();
     slowNext = true;
     console.log(dim("\n— the agent is now busy for 3 s with a new message; the Approve tap comes in meanwhile:"));
@@ -201,9 +224,10 @@ const flows: Record<string, () => Promise<void>> = {
     const plain = async (to: string, body: string) => console.log(`\n${bold("← Pariti")} ${dim("[Twilio text]")}\n${body.replace(/^/gm, "  ")}`);
     const send = (body: string) => (console.log(`\n${bold("→ You")}  ${body}`), whatsapp({ From: DEMO_NUMBER, Body: body, NumMedia: "0" }, plain));
     await send(HU ? "szerződéseim" : "my deals");
-    await send("1");
-    await send("1");
-    await send("1");
+    await send("1"); // Yettel
+    await send("1"); // Negotiate
+    await send("2"); // Write to them
+    await send("1"); // Approve
   },
 };
 

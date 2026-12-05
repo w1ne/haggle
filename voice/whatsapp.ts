@@ -444,6 +444,7 @@ export function metaMessages(body: any): Record<string, string>[] {
           From: m.from,
           Body: m.text?.body ?? file?.caption ?? tapped?.title ?? "",
           ...(tapped ? { Reply: String(tapped.id) } : {}),
+          ProfileName: String(ch.value?.contacts?.find((x: any) => x.wa_id === m.from)?.profile?.name ?? ""), // for "calling on behalf of"
           NumMedia: file ? "1" : "0",
           ...(file ? { MediaUrl0: `meta:${file.id}`, MediaContentType0: file.mime_type ?? "application/octet-stream" } : {}),
         });
@@ -685,17 +686,21 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
 // true: handled. A string: what the agent should read instead of the message. undefined: carry on as usual.
 async function richFirst(from: string, c: Chat, p: Record<string, string>, send: Send, phone?: Phone): Promise<true | string | undefined> {
   const state = (c.rich ??= {});
+  if (p.ProfileName && !state.name) state.name = p.ProfileName;
   const lang = R.langOf(from, c.settings?.language);
   const reply = p.Reply ?? (Number(p.NumMedia ?? 0) ? undefined : R.numbered(state, p.Body ?? ""));
   const body = (p.Body ?? "").trim();
+  const ctx: R.TapCtx = {
+    from, lang, state, send,
+    deals: c.deals ?? [],
+    setDeal: (id, patch) => Object.assign(c.deals?.find((d) => d.id === id) ?? {}, patch),
+    agent: async (note) => (c.busy ? undefined : run(from, c, note, send, phone)),
+    call: phone && ((b, report) => phone.callOtherSide(b, report)), // the existing call_other_side path, unchanged
+  };
+  if (!reply && !Number(p.NumMedia ?? 0) && (await R.answer(body, ctx))) return save(), true;
   if (reply) {
     c.lastHeard = Date.now();
-    const r = await R.tap(reply, {
-      from, lang, state, send,
-      deals: c.deals ?? [],
-      setDeal: (id, patch) => Object.assign(c.deals?.find((d) => d.id === id) ?? {}, patch),
-      agent: async (note) => (c.busy ? undefined : run(from, c, note, send, phone)),
-    });
+    const r = await R.tap(reply, ctx);
     save();
     if (r === true) return true;
     if (typeof r === "string") return r;
@@ -710,11 +715,7 @@ async function richFirst(from: string, c: Chat, p: Record<string, string>, send:
   if (state.editing && body && !Number(p.NumMedia ?? 0)) {
     const e = state.editing;
     state.editing = undefined;
-    return `[They tapped Edit on this draft${e.deal ? ` for deal #${e.deal}` : ""} (v${e.version}):
-${e.text}
-
-Their change: ${body}
-Rewrite it with that change and show it again with approve_draft.]`;
+    return R.editNote(e, body);
   }
   return undefined;
 }

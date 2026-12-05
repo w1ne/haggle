@@ -11,7 +11,9 @@
 //   a:<nonce>:<choice>  an approval. Bound to one exact draft or offer, single use, expires after 24 h.
 //                       Runs in code, even while the agent is busy. Nothing reaches the other side without it.
 //   d:<deal>            show one deal (code)
-//   n:<deal> r:<deal>   negotiate / remind me: handed to the agent as "[Tapped ...]"
+//   n:<deal>            negotiate: asks how, [Call them] [Write to them] (code)
+//   c:<deal>            call them: asks for the number and name if missing, then a call card to approve (code)
+//   w:<deal> r:<deal>   write to them / remind me: handed to the agent as "[Tapped ...]"
 //   x                   not now (code)
 
 import { randomBytes } from "node:crypto";
@@ -27,12 +29,15 @@ export type Rich =
 // What a pending approval is bound to.
 type Pending =
   | { kind: "draft"; deal?: number; text: string; version: number; at: number }
-  | { kind: "offer"; deal?: number; offers: { label: string; detail?: string; amount?: number }[]; at: number };
+  | { kind: "offer"; deal?: number; offers: { label: string; detail?: string; amount?: number }[]; at: number }
+  | { kind: "call"; deal: number; to: string; customer: string; at: number };
 export type RichState = {
   pending?: Record<string, Pending>;
   menu?: { ids: string[]; at: number }; // the choices last shown, for a numbered reply
   editing?: { deal?: number; text: string; version: number }; // they tapped Edit: their next message is the change
   versions?: Record<string, number>; // draft version per deal
+  awaiting?: { deal: number; field: "phone" | "name"; at: number }; // a question code asked, before a call
+  name?: string; // the person's name, for "calling on behalf of" (their WhatsApp profile name, or what they told us)
 };
 
 const DAY = 24 * 3600_000;
@@ -84,6 +89,22 @@ const T = {
     maxPrice: "Most you want to pay",
     saves: (s: string) => `saves ${s}`,
     costsMore: (s: string) => `costs ${s} more`,
+    channel: (o: string) => `How should I go after ${o}?`,
+    callThem: "📞 Call them",
+    writeThem: "✉️ Write to them",
+    askPhone: (o: string) => `What number should I call for ${o}? With the country code, like +36 1 234 5678.`,
+    badPhone: "That doesn't look like a phone number. Write it with the country code, like +36 1 234 5678.",
+    askName: "Whose name should I give on the call? Your full name, please.",
+    callHeader: "Approve this call",
+    callBody: (o: string, n: string, who: string, goal: string, walk: string) =>
+      `*Call ${o}*\nNumber: ${n}\nOn behalf of: ${who}\nGoal: ${goal}\nWalk-away price: ${walk}\n\nPariti will say it is an AI, ask for the changes and agree to nothing. You decide afterwards.`,
+    noWalk: "not set (Pariti agrees to nothing anyway)",
+    approveCall: "Approve call",
+    calling: (o: string) => `Approved. Contacting ${o} now; I'll tell you how it went.`,
+    callFailed: (e: string) => `The call could not start: ${e}`,
+    noPhoneLine: "Calls are not available on this channel. Write to them instead.",
+    translation: "English translation, for you only (not sent):",
+    approveAbove: "Approve the message above?",
   },
   Hungarian: {
     dealsBody: "A szerződéseid. Válassz egyet, és megmutatom, mit tehetünk vele.",
@@ -120,6 +141,22 @@ const T = {
     maxPrice: "Legfeljebb ennyit fizetnél",
     saves: (s: string) => `${s} megtakarítás`,
     costsMore: (s: string) => `${s}-tal drágább`,
+    channel: (o: string) => `Hogyan keressem meg: ${o}?`,
+    callThem: "📞 Hívd fel őket",
+    writeThem: "✉️ Írj nekik",
+    askPhone: (o: string) => `Melyik számon hívjam: ${o}? Országkóddal, például +36 1 234 5678.`,
+    badPhone: "Ez nem tűnik telefonszámnak. Írd országkóddal, például +36 1 234 5678.",
+    askName: "Kinek a nevében telefonáljak? Írd meg a teljes neved.",
+    callHeader: "Hívás jóváhagyása",
+    callBody: (o: string, n: string, who: string, goal: string, walk: string) =>
+      `*Hívás: ${o}*\nSzám: ${n}\nKinek a nevében: ${who}\nCél: ${goal}\nEnnél többet nem: ${walk}\n\nA Pariti elmondja, hogy mesterséges intelligencia, kéri a változtatásokat, és semmibe nem egyezik bele. A döntés utána a tiéd.`,
+    noWalk: "nincs megadva (a Pariti úgysem egyezik bele semmibe)",
+    approveCall: "Hívás jóváhagyása",
+    calling: (o: string) => `Jóváhagyva. Most keresem: ${o}. Utána elmondom, mi történt.`,
+    callFailed: (e: string) => `A hívás nem indult el: ${e}`,
+    noPhoneLine: "Ezen a csatornán nem tudok hívást indítani. Írjunk nekik inkább.",
+    translation: "Fordítás, csak neked (nem küldöm el):",
+    approveAbove: "Jóváhagyod a fenti üzenetet?",
   },
 };
 export const text = (l: Lang) => T[l];
@@ -270,7 +307,9 @@ function prune(s: RichState) {
 }
 
 // A message for the other side, shown for approval. The buttons are bound to this exact text.
-export function draftForApproval(s: RichState, l: Lang, a: { deal?: number; text: string }): Rich {
+// A translation for the person (when the draft is in another language) is shown under it and never sent.
+// When it does not fit in one button message (1024 characters), the text goes first and the buttons follow.
+export function draftForApproval(s: RichState, l: Lang, a: { deal?: number; text: string; translation?: string }): { before: string[]; card: Rich } {
   prune(s);
   const t = T[l];
   const key = String(a.deal ?? "-");
@@ -280,17 +319,113 @@ export function draftForApproval(s: RichState, l: Lang, a: { deal?: number; text
   for (const [k, p] of Object.entries(s.pending ?? {})) if (p.kind === "draft" && p.deal === a.deal) delete s.pending![k];
   const n = nonce();
   (s.pending ??= {})[n] = { kind: "draft", deal: a.deal, text: a.text, version, at: Date.now() };
+  const translation = a.translation?.trim() ? `_${t.translation}_\n${a.translation.trim()}` : "";
+  const whole = [a.text, translation].filter(Boolean).join("\n\n───\n");
+  const fits = Array.from(whole).length <= LIMITS.buttonBody;
+  return {
+    before: fits ? [] : [a.text, translation].filter(Boolean),
+    card: {
+      kind: "buttons",
+      header: `${t.draftHeader}${version > 1 ? ` (v${version})` : ""}`,
+      body: fits ? whole : t.approveAbove,
+      footer: t.draftFooter,
+      buttons: [
+        { id: `a:${n}:ok`, title: t.approve },
+        { id: `a:${n}:edit`, title: t.edit },
+        { id: `a:${n}:no`, title: t.cancel },
+      ],
+    },
+  };
+}
+
+// Hungarian letters a message in English never has. Used to insist on a translation for an English-speaking person.
+const looksHungarian = (s: string) => (s.match(/[őűŐŰ]|\b(és|hogy|Tisztelt|Köszönöm|kérem|szeretnék)\b/gi) ?? []).length >= 2;
+
+// After Edit: what the agent gets, with their change.
+export function editNote(e: NonNullable<RichState["editing"]>, change: string) {
+  return `[They tapped Edit on this draft${e.deal ? ` for deal #${e.deal}` : ""} (v${e.version}):\n${e.text}\n\nTheir change: ${change}\nRewrite the whole message with the change worked into the text itself: no PS, no note added at the end. Keep the message in its own language even if they wrote the change in another one. Then show it again with approve_draft (with a translation if it is not in their language).]`;
+}
+
+// What a call is for, built in code from the deal: the asks and the walk-away price.
+export function callBrief(d: Deal, l: Lang) {
+  const cost = dealCost(d, "English") || "the current price";
+  const max = d.maxPrice != null ? price(d.maxPrice, d.currency, "English") : null;
+  const asks =
+    d.goal === "cancel"
+      ? [`Cancel the ${d.what} at the end of the current period, and confirm the cancellation in writing`]
+      : d.goal === "renew" || d.goal === "remind"
+        ? [`Confirm the renewal date, the price after renewal and the notice period, in writing`]
+        : [`A lower price than ${cost}, for example the price new customers get now`, ...(max ? [`Not more than ${max}`] : []), `Send the new offer in writing`];
+  const t = T[l];
+  const goal = d.goal === "cancel" ? t.goal.cancel : d.goal === "renew" || d.goal === "remind" ? t.goal.renew : `${t.goal.negotiate} (${dealCost(d, l) || "?"})`;
+  return { asks, goal: goal.replace(/^(Goal|Cél): /, ""), walk: d.maxPrice != null ? price(d.maxPrice, d.currency, l) : t.noWalk, job: `${d.what}${d.other ? ` with ${d.other}` : ""}, ${cost}${d.renews ? `, renews ${d.renews}` : ""}${d.noticeDays != null ? `, ${d.noticeDays} days notice` : ""}.` };
+}
+
+function callCard(s: RichState, l: Lang, d: Deal, customer: string): Rich {
+  prune(s);
+  const t = T[l];
+  for (const [k, p] of Object.entries(s.pending ?? {})) if (p.kind === "call" && p.deal === d.id) delete s.pending![k];
+  const n = nonce();
+  (s.pending ??= {})[n] = { kind: "call", deal: d.id, to: d.otherPhone!, customer, at: Date.now() };
+  const b = callBrief(d, l);
   return {
     kind: "buttons",
-    header: `${t.draftHeader}${version > 1 ? ` (v${version})` : ""}`,
-    body: a.text,
-    footer: t.draftFooter,
+    header: d.demo ? `${t.callHeader} · ${t.demo}` : t.callHeader,
+    body: t.callBody(d.other ?? d.what, d.otherPhone!, customer, b.goal, b.walk),
     buttons: [
-      { id: `a:${n}:ok`, title: t.approve },
-      { id: `a:${n}:edit`, title: t.edit },
+      { id: `a:${n}:call`, title: t.approveCall },
       { id: `a:${n}:no`, title: t.cancel },
     ],
   };
+}
+
+// The next step towards a call: ask for the number, then the name, then show the card to approve.
+async function towardsCall(d: Deal, c: TapCtx) {
+  const t = T[c.lang];
+  if (!c.call) return void (await c.send(c.from, t.noPhoneLine));
+  if (!d.otherPhone) {
+    c.state.awaiting = { deal: d.id, field: "phone", at: Date.now() };
+    return void (await c.send(c.from, t.askPhone(d.other ?? d.what)));
+  }
+  if (!c.state.name) {
+    c.state.awaiting = { deal: d.id, field: "name", at: Date.now() };
+    return void (await c.send(c.from, t.askName));
+  }
+  await sendRich(c.from, callCard(c.state, c.lang, d, c.state.name), c.send, c.state, c.lang);
+}
+
+// A phone number as typed: "+36 20 123 4567", "06 20 123 4567" (Hungarian domestic) → "+36201234567".
+export function phoneNumber(s: string) {
+  const digits = s.replace(/[\s().\/-]/g, "");
+  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
+  if (/^06\d{8,9}$/.test(digits)) return "+36" + digits.slice(2);
+  if (/^00[1-9]\d{7,14}$/.test(digits)) return "+" + digits.slice(2);
+  return null;
+}
+
+// Their answer to a question code asked (the number or the name for a call). true: handled.
+export async function answer(body: string, c: TapCtx): Promise<boolean> {
+  const w = c.state.awaiting;
+  if (!w || !body.trim()) return false;
+  if (Date.now() - w.at > DAY) return void (c.state.awaiting = undefined), false;
+  const d = c.deals.find((x) => x.id === w.deal);
+  if (!d) return void (c.state.awaiting = undefined), false;
+  if (w.field === "phone") {
+    const n = phoneNumber(body);
+    if (!n) {
+      if (/\d{6,}/.test(body.replace(/\D/g, ""))) return void (await c.send(c.from, T[c.lang].badPhone)), true;
+      c.state.awaiting = undefined; // they are talking about something else
+      return false;
+    }
+    const shown = body.trim().startsWith("+") ? body.trim().replace(/\s+/g, " ") : n; // as they typed it; callers strip to digits
+    c.setDeal(d.id, { otherPhone: shown });
+    d.otherPhone = shown;
+  } else {
+    c.state.name = body.trim().slice(0, 80);
+  }
+  c.state.awaiting = undefined;
+  await towardsCall(d, c);
+  return true;
 }
 
 // Two offers side by side, A, B or neither. Differences against what they pay now come from code.
@@ -326,6 +461,8 @@ export type TapCtx = {
   send: Send;
   setDeal(id: number, patch: Partial<Deal>): void;
   agent(note: string): Promise<unknown>; // wake the agent with a note, if it is free
+  // The existing call_other_side path (Phone.callOtherSide in whatsapp.ts); absent where calls are not possible.
+  call?: (brief: { to: string; customer: string; job: string; asks: string[] }, report: (text: string) => void) => Promise<string>;
 };
 
 // A tap that code answers by itself. Returns the note for the agent when the agent should take over,
@@ -341,11 +478,17 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     await sendRich(c.from, dealCard(d, c.lang), c.send, c.state, c.lang);
     return true;
   }
-  if (kind === "n" || kind === "r") {
+  if (kind === "n" || kind === "r" || kind === "w" || kind === "c") {
     const d = deal(a);
     if (!d) return void (await c.send(c.from, t.expired)), true;
-    return kind === "n"
-      ? `[Tapped “${t.negotiate}” on deal #${d.id} (${d.what}${d.other ? `, ${d.other}` : ""}). Say in two lines how you would negotiate it, then write the first message to ${d.other ?? "the other side"} and show it with approve_draft. Do not send anything else.]`
+    if (kind === "n") {
+      // First the channel: call or write.
+      await sendRich(c.from, { kind: "buttons", header: d.demo ? t.demo : undefined, body: t.channel(d.other ?? d.what), buttons: [{ id: `c:${d.id}`, title: t.callThem }, { id: `w:${d.id}`, title: t.writeThem }, { id: "x", title: t.notNow }] }, c.send, c.state, c.lang);
+      return true;
+    }
+    if (kind === "c") return void (await towardsCall(d, c)), true;
+    return kind === "w"
+      ? `[Tapped “${t.writeThem}” on deal #${d.id} (${d.what}${d.other ? `, ${d.other}` : ""}). Say in two lines how you would negotiate it, then write the first message to ${d.other ?? "the other side"}, in the language they use, and show it with approve_draft. Do not send anything else.]`
       : `[Tapped “${t.remind}” on deal #${d.id} (${d.what}). Plan a reminder with follow_up before it renews or before the notice period starts, add it to their calendar if Google is connected, and tell them when.]`;
   }
   if (kind !== "a") return false;
@@ -366,6 +509,23 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
       return true;
     }
     await c.send(c.from, t.cancelled);
+    return true;
+  }
+  if (p.kind === "call") {
+    if (b !== "call") return void (await c.send(c.from, t.cancelled)), true;
+    const d = c.deals.find((x) => x.id === p.deal);
+    if (!d || !c.call || d.otherPhone !== p.to) return void (await c.send(c.from, t.expired)), true;
+    const brief = callBrief(d, c.lang);
+    await c.send(c.from, t.calling(d.other ?? d.what));
+    c.setDeal(d.id, { status: c.lang === "Hungarian" ? "hívás jóváhagyva" : "call approved" });
+    let result: string;
+    try {
+      result = await c.call({ to: p.to, customer: p.customer, job: brief.job, asks: brief.asks }, (text) => void c.send(c.from, text));
+    } catch (e) {
+      await c.send(c.from, t.callFailed(e instanceof Error ? e.message : "unknown error"));
+      return true;
+    }
+    await c.agent(`[They approved the call to ${d.other ?? d.what} (deal #${d.id}, ${p.to}). What the phone line said: ${result} Tell them in one or two lines what happens next.]`);
     return true;
   }
   // An offer choice
@@ -397,7 +557,11 @@ export const RICH_TOOLS = [
       "Show a message for the other side with Approve / Edit / Cancel buttons. Use it for every message meant for the other side: it only reaches them after the person taps Approve. Write the full text, in the language the other side uses.",
     input_schema: {
       type: "object",
-      properties: { deal_id: { type: "number" }, text: { type: "string", description: "The whole message, ready to send." } },
+      properties: {
+        deal_id: { type: "number" },
+        text: { type: "string", description: "The whole message, ready to send, in the other side's language." },
+        translation: { type: "string", description: "Required when the message is not in the person's own chat language: a translation for them to read. Shown under the draft, never sent." },
+      },
       required: ["text"],
     },
   },
@@ -436,8 +600,14 @@ export async function richAct(name: string, a: any, c: { from: string; lang: Lan
   if (name === "approve_draft") {
     if (!String(a.text ?? "").trim()) return "FAILED: the text is empty.";
     const deal = a.deal_id != null ? Number(a.deal_id) : undefined;
-    await sendRich(c.from, draftForApproval(c.state, c.lang, { deal, text: String(a.text).trim() }), c.send, c.state, c.lang);
-    return "Shown with Approve / Edit / Cancel. Nothing is sent until they tap Approve. Do not repeat the text.";
+    const body = String(a.text).trim();
+    const translation = a.translation ? String(a.translation).trim() : undefined;
+    if (c.lang === "English" && !translation && looksHungarian(body))
+      return "FAILED: the message is in Hungarian and they chat in English. Call approve_draft again with the same text and an English translation.";
+    const d = draftForApproval(c.state, c.lang, { deal, text: body, translation });
+    for (const b of d.before) await c.send(c.from, b);
+    await sendRich(c.from, d.card, c.send, c.state, c.lang);
+    return "Shown with Approve / Edit / Cancel. Nothing is sent until they tap Approve. Do not repeat the text or the translation.";
   }
   if (name === "offer_choice") {
     const offers = (Array.isArray(a.offers) ? a.offers : []).map((o: any) => ({ label: String(o.label ?? ""), detail: o.detail ? String(o.detail) : undefined, amount: Number.isFinite(Number(o.amount)) && o.amount != null ? Number(o.amount) : undefined })).filter((o: any) => o.label);
@@ -449,7 +619,7 @@ export async function richAct(name: string, a: any, c: { from: string; lang: Lan
   return undefined;
 }
 
-export const RICH_PROMPT = `Buttons and lists: show_deals shows their deals as a tappable list (also to ask which one to work on). Every message meant for the other side goes through approve_draft: they approve it with a tap, never by typing yes, and nothing reaches the other side before that. When there are two options, use offer_choice. A note like [Tapped …] means they tapped a button; act on it.`;
+export const RICH_PROMPT = `Buttons and lists: show_deals shows their deals as a tappable list (also to ask which one to work on). Every message meant for the other side goes through approve_draft, written in the other side's language (Hungarian for Hungarian companies), with a translation when that is not the person's chat language: they approve it with a tap, never by typing yes, and nothing reaches the other side before that. When there are two options, use offer_choice. A note like [Tapped …] means they tapped a button; act on it.`;
 
 // Typed commands that show the deals list.
 export const DEALS_COMMAND = /^(my deals|deals|my contracts|szerződéseim|szerződések|előfizetéseim)[.!]?$/i;
