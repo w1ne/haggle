@@ -43,7 +43,9 @@ git push
 
 - GitHub Actions builds the `:dev` images (`.github/workflows/agent.yml`). The server picks them up within two minutes. Nobody needs server access.
 - Agent server: https://pariti-dev.162-19-181-210.sslip.io
-- It has its own database and no WhatsApp, phone or Twilio keys. Gemini, Composio (Gmail, Drive, Calendar) and Clerk work.
+- It has its own database. Gemini, Composio (Gmail, Drive, Calendar) and Clerk work.
+- Dev shares production's WhatsApp number and phone line (same `META_*` and `SIP_*` keys); testers listed in `DEV_NUMBERS` reach dev. Production's server has `DEV_URL=https://pariti-dev.162-19-181-210.sslip.io` and `DEV_NUMBERS=<tester digits, comma-separated>`, and passes every Meta event whose people are all testers (messages, delivery statuses, calls either way) to dev's `/meta` unchanged, signature included. Everything else stays on production. Dev runs with `SIP_INBOUND=0`, so it places calls from the shared line but leaves incoming calls to production, and its follow-ups and check-ins only reach people in its own database. Dev never registers webhooks or changes Meta settings.
+- Dev's `APP_URL=https://dev.pariti.co`, so dashboard links open the dev site.
 - When it works, merge `dev` into `main` (merge, never rebase).
 
 Check what dev runs: Actions → "Agent images" → the latest run on `dev`.

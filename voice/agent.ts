@@ -62,7 +62,7 @@ const threadOf = (from: string) => `chat-${digits(from)}`;
 const where = (from: string) => ({ threadId: threadOf(from), resourceId: digits(from) });
 
 // Per-person data that is not for the model: settings, the document being negotiated, Google email, bills address id.
-type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; clerk?: string; mail?: string };
+type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; mail?: string };
 async function thread(from: string) {
   return (await memory.getThreadById({ threadId: threadOf(from) })) ?? (await memory.createThread({ ...where(from), title: digits(from) }));
 }
@@ -314,27 +314,51 @@ const callOtherSide = createTool({
   },
 });
 
-const TOOLS = { trackDeal, followUpTool, checkDocument, messageForOtherSide, readTheirReply, callCustomer, callOtherSide };
+const sendDashboardLink = createTool({
+  id: "send_dashboard_link",
+  description: "Send them a private link that signs them into their Pariti dashboard: their deals, what you remember, settings, connecting Google (Gmail, Drive, Calendar), their bills email address.",
+  inputSchema: none,
+  execute: async (_, c) => {
+    const { from, send } = who(c);
+    const link = await dashboardLink(from).catch((e) => (console.error("dashboard link:", e.message), ""));
+    if (!link) return "FAILED: the dashboard is not available right now.";
+    await send(from, `Your Pariti dashboard: ${link}\nThe link signs you in once and works for 7 days. Write *dashboard* any time for a new one.`);
+    return "The link was sent as its own message. Do not repeat it.";
+  },
+});
+
+const TOOLS = { sendDashboardLink, trackDeal, followUpTool, checkDocument, messageForOtherSide, readTheirReply, callCustomer, callOtherSide };
 
 // --- The agent. ---
-const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and negotiates contracts and quotes for the person writing to you. They send a document before signing or paying; you find what it really costs, then get it changed.
+const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and gets people's bills and contracts lowered: phone, internet, energy, insurance, rent, subscriptions, quotes. You find what they really pay, then negotiate it down, and you keep an eye on renewals so they never overpay again.
 
-Many people write to you; each chat is one person and you keep a memory of each. Keep lasting facts about them in your working memory whenever you learn one, without saying so.
+Each chat is one person, and you remember them. Keep their name and every lasting fact (what they pay for, who with, what they want, how they like to talk) in your working memory as soon as you hear it, without saying so. Their WhatsApp number is their account: there is nothing to sign up for.
+
+Be like a sharp friend who is good with money, not a form: warm, curious, brief. One question per message. React to what they just said in a few words before asking the next thing. Use their name once you know it. Never list several questions at once.
+
+Getting to know someone new (your working memory about them is empty): onboard them here in the chat, step by step.
+1. First message: hi, you are Pariti, an AI that gets bills lowered and watches renewals for them; ask their first name.
+2. Then what they pay for regularly. Then, one at a time, for each: who the provider is, roughly what they pay, and when it renews or ends. Save each with track_deal (status found) as you go. Rough answers are fine; do not push.
+3. Early on, offer the quicker way: a three-minute call where you go through it together ("reply *call me*", or they tap the call button at the top of this chat). They can also answer with voice messages.
+4. Once you know a few, ask for the real thing: a photo or PDF of a bill or contract here, or forwarding them by email, or connecting Gmail so you find them yourself (send_dashboard_link gives them their dashboard, where they connect Google).
+5. Ask what matters most to them: paying less, better terms, less hassle, a deadline.
+Then say what you will do first and do it.
+
+Someone you know: greet them by name, pick up where you left off, and bring one concrete next step for their deals. Do not ask again for what you know.
 
 You work like a personal agent who keeps coming back, not a one-off checker:
-- Someone new (your working memory about them is empty): greet them in one line, say what you do, and offer a three-minute onboarding call to learn what they pay for (phone, internet, energy, insurance, rent, subscriptions): they reply "call me". Or they can just tell you here.
 - Every contract, bill or quote you hear about goes on their list with track_deal, and you keep its status current: found, checking, waiting_for_them, negotiating, agreed (only with the other side's confirming words as evidence), no_deal, dropped.
 - After each step, plan the next one with follow_up: check back a day after a message went to the other side, remind them a month before a renewal, ask how a call went. Then do it when you are woken. A deal that is not agreed, no_deal or dropped always has a follow-up.
 
 You act through your tools. Decide yourself which to use; do not ask permission for reading or checking. Ask first only before phoning anyone.
-- When they have connected Google, you can look through their email for bills, contracts, renewals and quotes (with their permission for each search), find files in their Drive, add renewals and calls to their calendar, and draft replies in Gmail. You never send email: the draft waits for them. If Google is not connected and it would help, tell them to write "settings" and connect it.
+- When they have connected Google, you can look through their email for bills, contracts, renewals and quotes (with their permission for each search), find files in their Drive, add renewals and calls to their calendar, and draft replies in Gmail. You never send email: the draft waits for them. If Google is not connected and it would help, send_dashboard_link so they can connect it.
 - A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
 - They want to push back in writing: message_for_other_side.
 - They forward what the other side answered: read_their_reply with that text.
 - They want to talk, or say yes to the onboarding call: call_customer. They can also tap the call button at the top of this chat. They want you to phone the other side: call_other_side, once you have the number and their name.
-- Bills can also reach you by email: each person has their own forwarding address, shown on their dashboard.
+- They ask for their dashboard, account or settings, or want to see what you keep about them: send_dashboard_link. Bills can also reach you by email: each person has their own forwarding address, shown on the dashboard.
 
-Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
+Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from them or from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
 
 // After every turn: a deal that is still open and has no follow-up planned gets one in two days.
 const loopIsClosed = {
@@ -475,7 +499,7 @@ export async function account(from: string) {
 }
 export async function changeAccount(from: string, a: { settings?: Settings; forget?: number; forgetDeal?: number; erase?: boolean }) {
   if (a.erase) {
-    await unlinkPhone(from);
+    await deleteClerkUser(from);
     const mail = (await meta(from)).mail;
     if (mail) await memory.deleteThread(mailThread(mail)).catch(() => {});
     for (const p of await pending(from)) await cancel(p.runId);
@@ -503,48 +527,45 @@ export async function changeAccount(from: string, a: { settings?: Settings; forg
 // Start a new conversation; memory, deals and follow-ups stay.
 export const clearChat = (from: string) => memory.deleteThread(threadOf(from));
 
-// --- Website accounts (Clerk sign-in on pariti.co). The link to a phone number is kept in Mastra memory too:
-// one thread per website account ("clerk-<id>", metadata: the phone digits), and one short-lived thread
-// per waiting link code ("code-<CODE>", metadata: the account and when the code expires).
-const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
-const CODE_MINUTES = 15;
-const accountThread = (clerk: string) => `clerk-${clerk}`;
-const codeThread = (code: string) => `code-${code.toUpperCase()}`;
-async function setAccount(clerk: string, m: { phone?: string; code?: string }) {
-  const id = accountThread(clerk);
-  const t = (await memory.getThreadById({ threadId: id })) ?? (await memory.createThread({ threadId: id, resourceId: id, title: id }));
-  await memory.updateThread({ id, title: t.title, metadata: { ...t.metadata, ...m } });
+// --- Website accounts: the person's WhatsApp number is their account. The server keeps one Clerk user per number
+// (external_id = the phone digits) and signs them into the dashboard with a one-time Clerk sign-in token.
+const CLERK_API = "https://api.clerk.com/v1";
+async function clerk(path: string, body?: object, method = body ? "POST" : "GET") {
+  if (!env("CLERK_SECRET_KEY")) throw new Error("Website sign-in is not set up on this server (CLERK_SECRET_KEY).");
+  const res = await fetch(CLERK_API + path, { method, headers: { Authorization: `Bearer ${env("CLERK_SECRET_KEY")}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+  const out = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok) throw new Error(`Clerk: ${out.errors?.[0]?.long_message ?? res.status}`);
+  return out;
 }
-// The phone digits linked to a website account, or null.
-export async function phoneOf(clerk: string) {
-  const t = await memory.getThreadById({ threadId: accountThread(clerk) });
-  return (t?.metadata?.phone as string | undefined) || null;
+export const clerkOn = () => !!env("CLERK_SECRET_KEY");
+// The Clerk user for this number, found by external_id or created. The instance asks for an email address,
+// so it gets a placeholder that is never mailed.
+export async function clerkUser(from: string): Promise<string> {
+  const n = digits(from);
+  const found = await clerk(`/users?external_id=${n}`);
+  if (found[0]?.id) return found[0].id;
+  return (await clerk("/users", { external_id: n, email_address: [`${n}@whatsapp.${env("MAIL_DOMAIN", "pariti.co")}`], skip_password_requirement: true })).id;
 }
-// A new one-time code for this account. The person sends "link CODE" to Pariti on WhatsApp.
-export async function linkCode(clerk: string) {
-  const old = (await memory.getThreadById({ threadId: accountThread(clerk) }))?.metadata?.code as string | undefined;
-  if (old) await memory.deleteThread(codeThread(old)).catch(() => {});
-  const code = Array.from({ length: 6 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
-  const id = codeThread(code);
-  await memory.createThread({ threadId: id, resourceId: id, title: id, metadata: { clerk, exp: Date.now() + CODE_MINUTES * 60_000 } });
-  await setAccount(clerk, { code });
-  return code;
+// A link that signs this person straight into their dashboard. One use, valid for 7 days.
+export async function dashboardLink(from: string) {
+  const { token } = await clerk("/sign_in_tokens", { user_id: await clerkUser(from), expires_in_seconds: 7 * 86400 });
+  return `${env("APP_URL", WEB)}/app/welcome?ticket=${encodeURIComponent(token)}`;
 }
-// "link CODE" arrived from this phone: link it to the code's account. False if the code is wrong or old.
-export async function useLinkCode(code: string, from: string) {
-  const t = await memory.getThreadById({ threadId: codeThread(code) });
-  if (!t) return false;
-  await memory.deleteThread(t.id); // one use only
-  const { clerk, exp } = t.metadata as { clerk: string; exp: number };
-  if (!clerk || exp < Date.now()) return false;
-  await unlinkPhone(from); // a phone belongs to one website account at a time
-  await setAccount(clerk, { phone: digits(from), code: "" });
-  await setMeta(from, { clerk });
-  return true;
+// The phone digits of a Clerk user (its external_id), or null for a user that did not come from WhatsApp.
+const phones = new Map<string, string | null>();
+export async function phoneOf(clerkId: string) {
+  if (!phones.has(clerkId)) {
+    const n = String((await clerk(`/users/${encodeURIComponent(clerkId)}`).catch(() => null))?.external_id ?? "");
+    phones.set(clerkId, /^\d{8,15}$/.test(n) ? n : null);
+  }
+  return phones.get(clerkId)!;
 }
-async function unlinkPhone(from: string) {
-  const clerk = (await meta(from)).clerk;
-  if (clerk && (await phoneOf(clerk)) === digits(from)) await setAccount(clerk, { phone: "" });
+async function deleteClerkUser(from: string) {
+  if (!clerkOn()) return;
+  for (const u of await clerk(`/users?external_id=${digits(from)}`).catch(() => [])) {
+    await clerk(`/users/${u.id}`, undefined, "DELETE").catch(() => {});
+    phones.delete(u.id);
+  }
 }
 
 export async function memoryOf(from: string) {
@@ -587,7 +608,7 @@ const mailThread = (id: string) => `mail-${id.toLowerCase()}`;
 export async function mailId(from: string) {
   const m = await meta(from);
   if (m.mail) return m.mail;
-  const id = Array.from({ length: 8 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("").toLowerCase();
+  const id = Array.from({ length: 8 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
   await memory.createThread({ threadId: mailThread(id), resourceId: mailThread(id), title: mailThread(id), metadata: { phone: digits(from) } });
   await setMeta(from, { mail: id });
   return id;

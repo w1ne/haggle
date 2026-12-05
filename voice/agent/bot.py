@@ -351,7 +351,8 @@ async def main():
     port = int(os.environ.get("AGENT_PORT", "8788"))
     await web.TCPSite(runner, "127.0.0.1", port).start()
     logger.info(f"voice agent on :{port}")
-    if os.environ.get("SIP_USER"):
+    # SIP_INBOUND=0 (the dev copy, sharing production's line): place calls only, leave incoming calls to production.
+    if os.environ.get("SIP_USER") and os.environ.get("SIP_INBOUND", "1") != "0":
         listener = asyncio.create_task(sip_listen(http, calls))
         calls.add(listener)
     await asyncio.Event().wait()

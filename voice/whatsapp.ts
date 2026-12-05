@@ -81,7 +81,8 @@ export async function sendTemplate(to: string, body: string) {
 
 export const metaSend: Send = async (to, body) => {
   const n = A.digits(to);
-  if (!env("META_TOKEN") || !env("META_PHONE_ID")) return console.log(`whatsapp: not set up on this server; skipped a message to …${n.slice(-4)} (${body.length} chars)`);
+  // A server without WhatsApp keys (local, dev) logs the start of each message instead of sending it.
+  if (!env("META_TOKEN") || !env("META_PHONE_ID")) return console.log(`whatsapp: not set up on this server; skipped a message to …${n.slice(-4)}: ${JSON.stringify(body.slice(0, 1000))}`);
   for (let i = 0; i < body.length; i += 4000) {
     const part = body.slice(i, i + 4000);
     const out = await graph("messages", { to: n, type: "text", text: { body: part } }).catch((e: Error & { code?: number }) => {
@@ -163,7 +164,7 @@ async function media(url: string) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-async function transcribe(audio: Buffer, mimeType: string) {
+export async function transcribe(audio: Buffer, mimeType: string) {
   const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
   const res = await ai.models.generateContent({
     model: env("GEMINI_TEXT_MODEL", "gemini-flash-latest"),
@@ -180,10 +181,13 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
   const from = p.From;
   if (A.busy(from)) return send(from, "Still working on the last one. One moment.");
   try {
+    // The WhatsApp number is the account: on first contact it gets its website (Clerk) user too.
+    if (!(await A.meta(from)).lastHeard && A.clerkOn()) A.clerkUser(from).catch((e) => console.error("clerk user:", e.message));
     await A.setMeta(from, { lastHeard: Date.now() });
     let text = (p.Body ?? "").trim();
     const type = p.MediaContentType0 ?? "";
     const n = Number(p.NumMedia ?? 0);
+    // A voice note: Gemini writes it down, and the agent reads it like a typed message.
     if (n > 0 && type.startsWith("audio/")) text = `(voice message) ${await transcribe(await media(p.MediaUrl0), type)}`;
     else if (n > 0) {
       const files = [];
@@ -191,15 +195,11 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       A.setDocument(from, { files });
       text = `[The customer attached ${n} file(s): ${files.map((f) => f.type).join(", ")}]\n${text}`;
     } else if (text.length > 300) A.setDocument(from, { pasted: text });
-    // "link CODE": the code from the website dashboard (pariti.co/app) links this number to that account.
-    const code = text.match(/^link\s+([A-Za-z0-9]{6})$/i)?.[1];
-    if (code) {
-      const ok = await A.useLinkCode(code, from);
-      if (!ok) return await send(from, `That code is wrong or has expired. Get a new one at ${WEB}/app`);
-      // The onboarding call: offered right after linking.
-      return await send(from, `Linked to your Pariti account. See it at ${WEB}/app\n\nShall we do a three-minute call so I learn what you pay for: phone, internet, energy, insurance, rent, subscriptions? Reply *call me*, or tap "Call me now" on the dashboard.`);
-    }
-    if (/^(settings|beállítások|my data)$/i.test(text)) {
+    if (/^(dashboard|settings|account|beállítások|my data)$/i.test(text)) {
+      if (A.clerkOn()) {
+        const link = await A.dashboardLink(from).catch((e) => (console.error("dashboard link:", e.message), ""));
+        if (link) return await send(from, `Your Pariti dashboard: ${link}\nThe link signs you in once and works for 7 days. Write *dashboard* any time for a new one.`);
+      }
       return await send(from, `Your settings and everything I keep about you: ${settingsLink(from)}\nThe link is only for you and works for ${LINK_DAYS} days.`);
     }
     if (/^(new|reset|start over)$/i.test(text)) {

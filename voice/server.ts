@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Hono, type MiddlewareHandler } from "hono";
 import { serve } from "@hono/node-server";
 import { PLAIN } from "./plain.ts";
-import { VOICES, account, callEnded, changeAccount, digits, disconnectGoogle, googleOn, linkCode, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
+import { VOICES, account, callEnded, changeAccount, digits, disconnectGoogle, googleOn, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
 import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaFailures, metaMessages, metaSend, metaSigned, token, whatsapp } from "./whatsapp.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;
@@ -195,7 +195,22 @@ async function change(who: string, body: any) {
 const app = new Hono();
 const body = (c: { req: { json(): Promise<any> } }) => c.req.json().catch(() => ({}) as any);
 const secret: MiddlewareHandler = async (c, next) => (SECRET && c.req.header("x-voice-secret") === SECRET ? next() : c.json({ error: "Wrong or missing secret." }, 401));
-for (const path of ["/settings", "/link/code", "/account", "/voice/*", "/call-me", "/email"]) app.use(path, secret);
+for (const path of ["/settings", "/account", "/voice/*", "/call-me", "/email"]) app.use(path, secret);
+
+// Dev shares production's WhatsApp number: a webhook whose senders are all listed in DEV_NUMBERS goes to DEV_URL.
+const DEV_NUMBERS = env("DEV_NUMBERS").split(",").map((n) => digits(n)).filter(Boolean);
+function toDev(b: any) {
+  if (!env("DEV_URL") || !DEV_NUMBERS.length) return false;
+  // The person in each event: who wrote, who a status is about, and the other party of a call (either direction).
+  const people = (b.entry ?? []).flatMap((e: any) =>
+    (e.changes ?? []).flatMap(({ value: v = {} }: any) => {
+      const ours = digits(v.metadata?.display_phone_number ?? "");
+      const calls = (v.calls ?? []).flatMap((x: any) => [x.from, x.to]).filter((n: any) => n && digits(String(n)) !== ours);
+      return [...(v.messages ?? []).map((m: any) => m.from), ...(v.statuses ?? []).map((x: any) => x.recipient_id), ...calls];
+    }),
+  );
+  return people.length > 0 && people.every((n: unknown) => DEV_NUMBERS.includes(digits(String(n))));
+}
 
 // WhatsApp from Meta. GET is Meta checking the address is ours; POST is messages, call events and delivery statuses.
 app.get("/meta", (c) => {
@@ -206,6 +221,12 @@ app.post("/meta", async (c) => {
   const raw = await c.req.text();
   if (!metaSigned(raw, c.req.header("x-hub-signature-256") ?? "")) return c.json({}, 403);
   const b = JSON.parse(raw || "{}");
+  if (toDev(b)) {
+    // Testers (DEV_NUMBERS) use the shared number with the dev server: their events go there unchanged.
+    fetch(`${env("DEV_URL")}/meta`, { method: "POST", body: raw, headers: { "content-type": "application/json", "x-hub-signature-256": c.req.header("x-hub-signature-256") ?? "" }, signal: AbortSignal.timeout(5000) })
+      .then((r) => r.ok || console.error(`dev forward: ${r.status}`), (e) => console.error(`dev forward: ${e.message}`));
+    return c.body(null, 200);
+  }
   // The other side answered "may Pariti call you?".
   for (const r of metaCallReplies(b)) {
     const o = asked.get(r.from);
@@ -246,11 +267,8 @@ app.on(["GET", "POST"], "/settings", async (c) => {
   return c.json(await settingsPage(who, googleConnectUrl(t)));
 });
 
-// The website dashboard (web/app/app). The website checks the Clerk sign-in and sends the Clerk user id.
-app.post("/link/code", async (c) => {
-  const { clerkUserId } = await body(c);
-  return clerkUserId ? c.json({ code: await linkCode(String(clerkUserId)) }) : c.json({ error: "Need clerkUserId." }, 400);
-});
+// The website dashboard (web/app/app). The website checks the Clerk sign-in and sends the Clerk user id;
+// the Clerk user's external_id is the WhatsApp number it was made for.
 app.on(["GET", "POST"], "/account", async (c) => {
   const b = c.req.method === "POST" ? await body(c) : {};
   const clerk = String(b.clerk ?? c.req.query("clerk") ?? "");
@@ -309,7 +327,7 @@ const rang: { to: string; at: number }[] = []; // calls placed on request in the
 app.post("/call-me", async (c) => {
   const b = await body(c);
   const linked = b.clerk ? await phoneOf(String(b.clerk)) : null;
-  if (b.clerk && !linked) return c.json({ error: "Link your WhatsApp first." }, 400);
+  if (b.clerk && !linked) return c.json({ error: "Message Pariti on WhatsApp first." }, 400);
   const to = linked ? `+${linked}` : String(b.to ?? "");
   if (!/^\+[1-9]\d{7,14}$/.test(to)) return c.json({ error: "Enter the number with its country code, like +36 20 123 4567." }, 400);
   const now = Date.now();

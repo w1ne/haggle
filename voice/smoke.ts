@@ -1,8 +1,10 @@
-// End-to-end check of the agent server on this machine, with real Gemini and no WhatsApp or phone line.
-//   cd voice && node --env-file=.env smoke.ts [bill.pdf]
+// End-to-end check of the agent server on this machine, with real Gemini and Clerk, and no WhatsApp or phone line.
+//   cd voice && node --env-file=.env --env-file=../web/.env.local smoke.ts [bill.pdf]
 // Starts server.ts on port 8799 with its own database, WhatsApp and SIP keys removed (sends are only logged),
-// and a weekly check-in every 72 seconds. Checks: the routes, the onboarding call writing memory and deals,
+// and a weekly check-in every 72 seconds. Checks: the routes, onboarding in the chat, a voice note understood,
+// "dashboard" giving a Clerk sign-in link for the number, the onboarding call writing memory and deals,
 // the call summary landing in the chat, the weekly check-in firing, a bill arriving by email.
+// The test's Clerk user is deleted at the end (erase).
 
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -13,8 +15,7 @@ import { join } from "node:path";
 const PORT = 8799;
 const URL_ = `http://127.0.0.1:${PORT}`;
 const SECRET = process.env.VOICE_SECRET || "smoke-secret";
-const PHONE = "36200000077";
-const CLERK = "user_smoke";
+const PHONE = `3620${Math.floor(1e6 + Math.random() * 9e6)}`; // a new person every run
 const log: string[] = [];
 
 const server = spawn(process.execPath, ["server.ts"], {
@@ -47,13 +48,49 @@ const metaBody = (text: string) => JSON.stringify({ entry: [{ changes: [{ value:
 const sig = (raw: string) => "sha256=" + createHmac("sha256", process.env.META_APP_SECRET ?? "").update(raw).digest("hex");
 if (process.env.META_APP_SECRET) check("/meta bad signature is 403", (await fetch(`${URL_}/meta`, { method: "POST", body: metaBody("hi"), headers: { "x-hub-signature-256": "sha256=0" } })).status === 403);
 
-// Link a website account to the phone, the way the dashboard does.
-const { code } = await post("/link/code", { clerkUserId: CLERK });
-check("/link/code gives a code", /^[A-Z0-9]{6}$/.test(code));
-check("/account before linking", (await json(`/account?clerk=${CLERK}`)).linked === false);
-const raw = metaBody(`link ${code}`);
-check("/meta takes a signed message", (await fetch(`${URL_}/meta`, { method: "POST", body: raw, headers: { "x-hub-signature-256": sig(raw) } })).status === 200);
-check("linked, and the onboarding call is offered", await waitFor(async () => (await json(`/account?clerk=${CLERK}`)).linked, 10));
+// A new person writes "Hi": onboarding starts in the chat. Pariti's replies are logged (no WhatsApp keys).
+const whatsappIn = async (text: string) => {
+  const raw = metaBody(text);
+  return (await fetch(`${URL_}/meta`, { method: "POST", body: raw, headers: { "x-hub-signature-256": sig(raw) } })).status;
+};
+const replies = () => log.join("").split("skipped a message to …").slice(1);
+check("/meta takes a signed message", (await whatsappIn("Hi")) === 200);
+check("onboarding reply asks their name", await waitFor(() => replies().some((r) => /name/i.test(r)), 60));
+console.log("  pariti>", replies().at(-1)?.slice(0, 300));
+
+// A voice note is understood (Gemini writes it down), and the agent answers it like a typed message.
+process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "pariti-smoke-in-"));
+const { transcribe } = await import("./whatsapp.ts");
+const heard = await transcribe(readFileSync(join(import.meta.dirname, "..", "docs", "sample-voice-note.ogg")), "audio/ogg; codecs=opus");
+console.log("  voice note:", heard);
+check("voice note transcribed", /vodafone/i.test(heard));
+await sleep(3000);
+const before = replies().length;
+await whatsappIn(`(voice message) ${heard}`);
+check("the agent answers the voice note", await waitFor(() => replies().length > before, 60));
+console.log("  pariti>", replies().at(-1)?.slice(0, 300));
+
+// "dashboard": a link that signs this number into the website, through a Clerk user whose external_id is the number.
+await sleep(2000);
+await whatsappIn("dashboard");
+let ticket = "";
+await waitFor(() => (ticket = log.join("").match(/\/app\/welcome\?ticket=([\w.%-]+)/)?.[1] ?? ""), 30);
+ticket = decodeURIComponent(ticket);
+check("dashboard link with a Clerk ticket", ticket.split(".").length === 3);
+const clerkApi = async (path: string) => (await fetch(`https://api.clerk.com/v1${path}`, { headers: { Authorization: `Bearer ${process.env.CLERK_SECRET_KEY}` } })).json() as Promise<any>;
+const users = await clerkApi(`/users?external_id=${PHONE}`);
+const CLERK = users[0]?.id;
+check("Clerk user with external_id = the number", users.length === 1 && users[0].external_id === PHONE);
+// The ticket signs in, as the browser would (Clerk's frontend API; a dev instance needs a dev-browser token first).
+const pk = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "";
+const fapi = `https://${Buffer.from(pk.split("_")[2] ?? "", "base64").toString().replace(/\$$/, "")}`;
+const db = pk.startsWith("pk_test_") ? (await (await fetch(`${fapi}/v1/dev_browser`, { method: "POST" })).json() as any).token : "";
+const signIn = await (await fetch(`${fapi}/v1/client/sign_ins${db ? `?__clerk_db_jwt=${db}` : ""}`, { method: "POST", body: new URLSearchParams({ strategy: "ticket", ticket }) })).json() as any;
+if (signIn.errors) console.log("  clerk:", JSON.stringify(signIn.errors));
+check("the ticket signs that user in", signIn.response?.status === "complete" && signIn.client?.sessions?.some((x: any) => x.user?.id === CLERK));
+const acc = await json(`/account?clerk=${CLERK}`);
+check("/account for that Clerk user is this number's data", acc.linked && acc.number.endsWith(PHONE.slice(-4)) && acc.deals.some((d: any) => /vodafone/i.test(`${d.other} ${d.what}`)));
+check("/account for a Clerk user not from WhatsApp is empty", (await json(`/account?clerk=user_nobody`)).linked === false);
 check("/call-me without a phone line or WhatsApp fails cleanly", (await call("/call-me", { method: "POST", body: JSON.stringify({ clerk: CLERK }) })).status === 503);
 
 // The onboarding call, as the voice agent runs it: brief, tool calls, then hang-up with the transcript.
@@ -66,11 +103,11 @@ check("report_outcome hangs up", (await tool("report_outcome", { reached_person:
 await tool("call_ended", {
   transcript: "Pariti: Hi, I'm Pariti, an AI. What do you pay for?\nThem: Yettel mobile, 12 990 a month, ends in March. And Digi home internet, 8 000 forint a month, no contract.\nPariti: Got it. Anything else?\nThem: Netflix, 4 490 a month. I want to pay less.",
 });
-const after = await waitFor(async () => (await json(`/account?clerk=${CLERK}`)).deals?.length >= 2, 120);
+const after = await waitFor(async () => (await json(`/account?clerk=${CLERK}`)).deals?.some((d: any) => /yettel/i.test(`${d.other} ${d.what}`)), 120);
 const a = await json(`/account?clerk=${CLERK}`);
 console.log("  deals:", a.deals.map((d: any) => `${d.id} ${d.what} ${d.other ?? ""} ${d.cost ?? ""} ${d.status}`).join(" | "));
 console.log("  memory:", a.memory.join(" | "));
-check("call saved deals into Mastra memory", after && a.deals.some((d: any) => /yettel/i.test(d.other ?? d.what)));
+check("call saved deals into Mastra memory", after && a.deals.some((d: any) => /yettel/i.test(`${d.other} ${d.what}`)));
 check("call facts in memory", a.memory.some((m: string) => /anna|pay less/i.test(m)));
 check("chat continues from the call", a.chat.some((m: any) => m.who === "pariti"));
 check("weekly check-in planned (or already fired: 72 s in this test)", !!a.checkIn || log.some((l) => l.includes("weekly check-in for")));
@@ -98,5 +135,6 @@ check("the document check ran on it", await waitFor(async () => (await json(`/ac
 check("weekly check-in fired", await waitFor(() => log.some((l) => l.includes("weekly check-in for")), 150));
 check("its message was attempted and skipped cleanly", await waitFor(() => log.join("").includes("whatsapp: not set up on this server"), 60));
 
+check("erase deletes the Clerk user", (await post("/account", { clerk: CLERK, erase: true })).linked === false && (await clerkApi(`/users?external_id=${PHONE}`)).length === 0);
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");
 process.exit(failed ? 1 : 0);
