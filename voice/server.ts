@@ -10,6 +10,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { whatsappCall } from "./wacall.ts";
 import { metaMessages, metaSend, metaSigned, signed, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
@@ -35,7 +36,7 @@ function instructions(b: Brief) {
       `You are Haggle, an AI agent that negotiates contracts and quotes for people. A person has just phoned you.`,
       `Speak the language the caller speaks, in short warm sentences, one question at a time. In your first sentence say you are Haggle, an AI, and ask what they are about to sign or pay for.`,
       `Find out, in this order: what the contract or quote is for, who the other side is, how much money is involved, what worries them about it, and what result would make them happy.`,
-      `Then ask them to send a photo or PDF of the document on WhatsApp to this same number, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.`,
+      `Then ask them to send a photo or PDF of the document in this WhatsApp chat, and say you will read it, tell them what it really costs, and write each message to the other side for them to approve.`,
       `Never give legal advice and never promise a result. Do not invent facts about their document: you have not seen it yet.`,
       `Keep the call under three minutes. When you have the answers, repeat them back in two sentences, say goodbye, then call report_outcome with reached_person true and the summary.`,
     ].join("\n");
@@ -160,7 +161,8 @@ type Hooks = {
   done(outcome: unknown): void;
 };
 
-async function gemini(b: Brief, h: Hooks): Promise<Model> {
+// `raw`: the caller is not a phone line, so audio passes as plain PCM (16 kHz in, 24 kHz out).
+async function gemini(b: Brief, h: Hooks, raw = false): Promise<Model> {
   // The library's default API version answers 404 for live sessions with this kind of key.
   const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY"), httpOptions: { apiVersion: "v1beta" } });
   const up = upsampler();
@@ -181,7 +183,7 @@ async function gemini(b: Brief, h: Hooks): Promise<Model> {
         const c = m.serverContent;
         if (c?.interrupted) h.clear();
         for (const p of c?.modelTurn?.parts ?? [])
-          if (p.inlineData?.data) h.play(down(Buffer.from(p.inlineData.data, "base64")));
+          if (p.inlineData?.data) h.play(raw ? Buffer.from(p.inlineData.data, "base64") : down(Buffer.from(p.inlineData.data, "base64")));
         if (c?.inputTranscription?.text) h.say("them", c.inputTranscription.text);
         if (c?.outputTranscription?.text) h.say("agent", c.outputTranscription.text);
         for (const f of m.toolCall?.functionCalls ?? []) {
@@ -195,7 +197,7 @@ async function gemini(b: Brief, h: Hooks): Promise<Model> {
   session.sendRealtimeInput({ text: "The call has just been answered. Start speaking now." });
   return {
     audioIn: (mulaw) =>
-      session!.sendRealtimeInput({ audio: { data: up(mulaw).toString("base64"), mimeType: "audio/pcm;rate=16000" } }),
+      session!.sendRealtimeInput({ audio: { data: (raw ? mulaw : up(mulaw)).toString("base64"), mimeType: "audio/pcm;rate=16000" } }),
     close: () => session!.close(),
   };
 }
@@ -295,7 +297,28 @@ const server = createServer(async (req, res) => {
       for await (const chunk of req) raw += chunk;
       if (!metaSigned(raw, String(req.headers["x-hub-signature-256"] ?? ""))) return json(res, 403, {});
       res.writeHead(200).end();
-      for (const p of metaMessages(JSON.parse(raw || "{}"))) whatsapp(p, metaSend, phone).catch((e) => console.error("whatsapp", e));
+      const body = JSON.parse(raw || "{}");
+      for (const p of metaMessages(body)) whatsapp(p, metaSend, phone).catch((e) => console.error("whatsapp", e));
+      // A voice call to our WhatsApp number: answer it with the same interviewer as the phone line.
+      for (const e of body.entry ?? [])
+        for (const ch of e.changes ?? [])
+          for (const call of ch.value?.calls ?? [])
+            whatsappCall(call, (from, hooks) =>
+              gemini(
+                { to: from, customer: "", job: "", provider: "gemini", inbound: true },
+                {
+                  play: hooks.play,
+                  clear: hooks.clear,
+                  say: () => {},
+                  done(outcome) {
+                    hooks.done(outcome);
+                    const summary = (outcome as { summary?: string }).summary;
+                    if (from && summary) metaSend(from, `Haggle here. From our call: ${summary}\n\nSend me a photo or PDF of the document and I'll start.`);
+                  },
+                },
+                true,
+              ),
+            ).catch((err) => console.error("whatsapp call", err));
       return;
     }
     if (req.method === "POST" && url.pathname === "/call-me") {

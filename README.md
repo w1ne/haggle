@@ -54,3 +54,5 @@ It runs inside the voice server (`POST /whatsapp`) and needs the Twilio settings
 The chat is run by an agent with tools, not a script: it decides when to check the document, write the message, read the other side's answer, ring the customer or phone the other side. Amounts always come from the tools, never from the model. It also takes WhatsApp straight from Meta (`/meta`) and, on a Twilio trial, by polling.
 
 The site has a "Talk to Haggle" button (Gemini Live in the browser, `web/app/talk.tsx`) and "get a phone call", which asks the agent server to ring the number.
+
+WhatsApp voice calls to the number are answered too (`voice/wacall.ts`): Meta delivers the caller's WebRTC offer, the server answers and bridges Opus audio to Gemini Live, then follows up in the chat.
