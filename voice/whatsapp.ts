@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import * as G from "./google.ts";
+import * as R from "./rich.ts";
 import { money, termValue, won, type Audit, type Extraction, type ReplyReview } from "../web/lib/schema.ts";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -30,9 +31,16 @@ type Chat = {
   deals?: Deal[]; // the contracts, bills and quotes this person has, and where each stands
   later?: { at: number; why: string }[]; // follow-ups not tied to one deal
   lastHeard?: number; // when they last wrote (WhatsApp allows free messages for 24 hours after)
+  rich?: R.RichState; // pending approvals and the last menu shown (voice/rich.ts)
 };
 // One contract, bill or quote the agent keeps track of, and when to come back to it.
-export type Deal = { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number };
+export type Deal = { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number
+  // Numbers for code to calculate with (never the model): price per period, and a new price once offered or agreed.
+  amount?: number; newAmount?: number; currency?: string; period?: "month" | "year"
+  noticeDays?: number; maxPrice?: number; goal?: "negotiate" | "renew_if" | "renew" | "cancel" | "remind"
+  otherEmail?: string; otherPhone?: string
+  demo?: boolean; // seeded demo data, never a real customer's
+};
 export type Settings = { voice?: string; language?: "auto" | "Hungarian" | "English" };
 export const VOICES = ["auto", "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Sulafat", "Achird"];
 // Chats survive a restart: kept in a small local file (documents waiting to be checked are not).
@@ -164,7 +172,7 @@ export const memoryOf = (from: string) => {
 function dealLines(c?: Chat) {
   return (c?.deals ?? []).map(
     (d) =>
-      `Deal #${d.id}: ${d.what}${d.other ? ` with ${d.other}` : ""}${d.cost ? `, ${d.cost}` : ""}${d.renews ? `, renews ${d.renews}` : ""}. Status: ${d.status}.${d.at ? ` Follow-up ${new Date(d.at).toISOString().slice(0, 16)} UTC: ${d.next}` : ""}`,
+      `${d.demo ? "[DEMO DATA] " : ""}Deal #${d.id}: ${d.what}${d.other ? ` with ${d.other}` : ""}${d.cost ? `, ${d.cost}` : ""}${d.amount != null ? ` (amount ${d.amount} ${d.currency ?? ""} per ${d.period ?? "period"})` : ""}${d.renews ? `, renews ${d.renews}` : ""}${d.noticeDays != null ? `, ${d.noticeDays} days notice` : ""}${d.goal ? `, goal ${d.goal}` : ""}${d.maxPrice != null ? `, pays at most ${d.maxPrice}` : ""}${d.otherEmail ? `, ${d.otherEmail}` : ""}. Status: ${d.status}.${d.at ? ` Follow-up ${new Date(d.at).toISOString().slice(0, 16)} UTC: ${d.next}` : ""}`,
   );
 }
 
@@ -182,6 +190,15 @@ const DEAL = {
       cost: { type: "string", description: "What they pay, as they said it, e.g. '9 990 Ft a month'." },
       renews_on: { type: "string", description: "When it renews or ends, if known." },
       status: { type: "string" },
+      amount: { type: "number", description: "What they pay per period, as a number, e.g. 9990." },
+      new_amount: { type: "number", description: "The new price per period once the other side offered or agreed it." },
+      currency: { type: "string", description: "ISO 4217 code: HUF, EUR, USD." },
+      period: { type: "string", enum: ["month", "year"] },
+      notice_days: { type: "number", description: "Days of notice needed to cancel or change before renewal." },
+      max_price: { type: "number", description: "The most they are willing to pay per period." },
+      goal: { type: "string", enum: ["negotiate", "renew_if", "renew", "cancel", "remind"] },
+      other_email: { type: "string" },
+      other_phone: { type: "string" },
     },
     required: ["status"],
   },
@@ -214,6 +231,13 @@ function trackDeal(k: string, a: any) {
   if (a.cost) d.cost = String(a.cost);
   if (a.renews_on) d.renews = String(a.renews_on);
   if (a.status) d.status = String(a.status);
+  const num = (v: unknown) => (v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : undefined);
+  for (const [k, v] of [["amount", a.amount], ["newAmount", a.new_amount], ["noticeDays", a.notice_days], ["maxPrice", a.max_price]] as const) if (num(v) != null) d[k] = num(v);
+  if (/^[A-Za-z]{3}$/.test(String(a.currency ?? ""))) d.currency = String(a.currency).toUpperCase();
+  if (a.period === "month" || a.period === "year") d.period = a.period;
+  if (["negotiate", "renew_if", "renew", "cancel", "remind"].includes(a.goal)) d.goal = a.goal;
+  if (a.other_email) d.otherEmail = String(a.other_email);
+  if (a.other_phone) d.otherPhone = String(a.other_phone);
   save();
   return `Saved as deal #${d.id}.`;
 }
@@ -344,7 +368,8 @@ export function rememberCall(from: string, summary: string) {
   save();
 }
 
-export type Send = (to: string, body: string) => Promise<unknown>;
+// A channel that can also send buttons and lists has `rich` (Meta); others get numbered text.
+export type Send = ((to: string, body: string) => Promise<unknown>) & { rich?: (to: string, interactive: object) => Promise<unknown> };
 
 // Twilio signs every webhook: HMAC-SHA1 of the URL plus the sorted form fields.
 export function signed(url: string, params: Record<string, string>, signature: string) {
@@ -374,6 +399,8 @@ export const metaSend: Send = async (to, body) => {
     if (!res.ok) console.error("meta send:", res.status, (await res.text()).slice(0, 300));
   }
 };
+
+metaSend.rich = (to, interactive) => graph("messages", { recipient_type: "individual", to, type: "interactive", interactive });
 
 export function metaSigned(raw: string, signature: string) {
   if (!env("META_APP_SECRET")) return true;
@@ -412,9 +439,11 @@ export function metaMessages(body: any): Record<string, string>[] {
       for (const m of ch.value?.messages ?? []) {
         if (m.interactive?.call_permission_reply) continue; // handled by the server, not the chat agent
         const file = m.image ?? m.document ?? m.audio;
+        const tapped = m.interactive?.button_reply ?? m.interactive?.list_reply; // a reply button or list row
         out.push({
           From: m.from,
-          Body: m.text?.body ?? file?.caption ?? "",
+          Body: m.text?.body ?? file?.caption ?? tapped?.title ?? "",
+          ...(tapped ? { Reply: String(tapped.id) } : {}),
           NumMedia: file ? "1" : "0",
           ...(file ? { MediaUrl0: `meta:${file.id}`, MediaContentType0: file.mime_type ?? "application/octet-stream" } : {}),
         });
@@ -529,6 +558,7 @@ export type Phone = {
 };
 
 const TOOLS = [
+  ...R.RICH_TOOLS,
   ...[...GOOGLE, ...GOOGLE_CHAT].map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })),
   { name: DEAL.name, description: DEAL.description, input_schema: DEAL.schema },
   { name: FOLLOW.name, description: FOLLOW.description, input_schema: FOLLOW.schema },
@@ -585,7 +615,9 @@ You act through your tools. Decide yourself which to use; do not ask permission 
 - They forward what the other side answered: read_their_reply with that text.
 - They want to talk: tell them to tap the call button at the top of this chat, which reaches you by voice. If that fails, call_customer rings their phone. They want you to phone the other side: call_other_side, once you have the number and their name.
 
-Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
+Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.
+
+${R.RICH_PROMPT}`;
 
 type Turn = { role: string; parts: any[] };
 
@@ -614,6 +646,10 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
   const from = p.From;
   const c: Chat = chats.get(from) ?? { history: [] };
   chats.set(from, c);
+  // Taps and "my deals" are answered by code (voice/rich.ts), even while the agent is busy.
+  const quick = await richFirst(from, c, p, send, phone);
+  if (quick === true) return;
+  if (typeof quick === "string") p = { ...p, Body: quick };
   if (c.busy) return send(from, "Still working on the last one. One moment.");
   c.busy = true;
   try {
@@ -625,7 +661,7 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       c.files = [];
       for (let i = 0; i < n; i++) c.files.push({ data: await media(p[`MediaUrl${i}`]), type: p[`MediaContentType${i}`] });
       text = `[The customer attached ${n} file(s): ${c.files.map((f) => f.type).join(", ")}]\n${text}`;
-    } else if (text.length > 300 && !c.audit) c.pasted = text;
+    } else if (text.length > 300 && !c.audit && !text.startsWith("[")) c.pasted = text; // a [Tapped …] note is not a document
     if (/^(settings|beállítások|my data)$/i.test(text)) {
       return await send(from, `Your settings and everything I keep about you: ${settingsLink(from)}\nThe link is only for you and works for ${LINK_DAYS} days.`);
     }
@@ -643,6 +679,44 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
     c.busy = false;
     save();
   }
+}
+
+// Before the agent: a button or list tap, a typed number after a menu, "my deals", or the change asked after Edit.
+// true: handled. A string: what the agent should read instead of the message. undefined: carry on as usual.
+async function richFirst(from: string, c: Chat, p: Record<string, string>, send: Send, phone?: Phone): Promise<true | string | undefined> {
+  const state = (c.rich ??= {});
+  const lang = R.langOf(from, c.settings?.language);
+  const reply = p.Reply ?? (Number(p.NumMedia ?? 0) ? undefined : R.numbered(state, p.Body ?? ""));
+  const body = (p.Body ?? "").trim();
+  if (reply) {
+    c.lastHeard = Date.now();
+    const r = await R.tap(reply, {
+      from, lang, state, send,
+      deals: c.deals ?? [],
+      setDeal: (id, patch) => Object.assign(c.deals?.find((d) => d.id === id) ?? {}, patch),
+      agent: async (note) => (c.busy ? undefined : run(from, c, note, send, phone)),
+    });
+    save();
+    if (r === true) return true;
+    if (typeof r === "string") return r;
+    return `[Tapped “${body}”]`;
+  }
+  if (R.DEALS_COMMAND.test(body)) {
+    c.lastHeard = Date.now();
+    await R.richAct("show_deals", {}, { from, lang, state, deals: c.deals ?? [], send });
+    save();
+    return true;
+  }
+  if (state.editing && body && !Number(p.NumMedia ?? 0)) {
+    const e = state.editing;
+    state.editing = undefined;
+    return `[They tapped Edit on this draft${e.deal ? ` for deal #${e.deal}` : ""} (v${e.version}):
+${e.text}
+
+Their change: ${body}
+Rewrite it with that change and show it again with approve_draft.]`;
+  }
+  return undefined;
 }
 
 // The agent's loop for one person: what they wrote (or a follow-up that fell due), then its tool steps.
@@ -687,6 +761,8 @@ async function checkDocument(c: Chat, from: string, send: Send) {
 }
 
 async function act(c: Chat, name: string, input: any, from: string, send: Send, phone?: Phone) {
+  const rich = await R.richAct(name, input ?? {}, { from, lang: R.langOf(from, c.settings?.language), state: (c.rich ??= {}), deals: c.deals ?? [], send });
+  if (rich !== undefined) return rich;
   if (name === "remember") return remember(from, String(input?.fact ?? ""));
   if (name === DEAL.name) return trackDeal(from, input ?? {});
   if (name === FOLLOW.name) return followUp(from, input ?? {});
