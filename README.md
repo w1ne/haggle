@@ -68,21 +68,22 @@ flowchart LR
     bot[voice/agent/bot.py<br/>Pipecat voice agent]
   end
   meta[Meta WhatsApp Cloud API]
-  twilio[Twilio phone line]
-  bridge[bridge/ pariti-bridge<br/>Rust phone bridge,<br/>not deployed yet]
+  sip[Zadarma SIP phone line]
+  mail[Cloudflare Email Routing<br/>bills+id@pariti.co]
   flash[Gemini Flash<br/>text, search, documents]
   live[Gemini Live<br/>speech]
 
   user -- browser --> web
   user -- WhatsApp chat and call --> meta
-  user -. phone call .-> twilio
+  user -- phone call --> sip
+  user -- forwarded bill --> mail
+  mail -- email handler, web/worker.ts --> web
+  web -- /email --> srv
   meta -- webhook /meta --> srv
   srv -- call events --> bot
   bot -- brief and tool calls --> srv
   bot <-- call audio, WebRTC --> meta
-  twilio -. audio .-> srv
-  twilio -. audio .-> bridge
-  bridge -.-> live
+  sip -- audio --> bot
   srv -- /api/audit, /api/reply --> web
   web --> flash
   srv --> flash
@@ -91,14 +92,15 @@ flowchart LR
   web -- voice in the browser --> live
 ```
 
-There are four ways in, and one agent behind them.
+There are five ways in, and one agent behind them.
 
 | Way in | Path |
 |---|---|
 | Website | The landing page (the pitch) sends people to WhatsApp. "Talk to Pariti" (`app/talk.tsx`) is not on it at the moment. |
 | WhatsApp chat | Meta posts each message to `voice/server.ts` (`/meta`). An agent with tools decides what to do and answers in the chat. |
 | WhatsApp call | Meta posts the caller's WebRTC offer. The server forwards it to `voice/agent/bot.py`, which answers the call and runs Gemini Live. |
-| Phone call | Twilio streams the call to `voice/server.ts` (or to the Rust bridge in `bridge/`). Waiting for a phone number. |
+| Phone call | The Zadarma SIP line rings `voice/agent/bot.py` (Pipecat), the same voice agent as WhatsApp calls. |
+| Email | Bills forwarded to the person's own `bills+<id>@pariti.co` reach the website Worker's `email()` handler (`web/worker.ts`), which posts the raw message to the server (`/email`). The server parses it (postal-mime), feeds PDFs and pictures to the document check and tells the person on WhatsApp. |
 
 ### The parts
 
@@ -113,17 +115,19 @@ There are four ways in, and one agent behind them.
   - Mastra `Memory` in a LibSQL file (`voice/.data/pariti.db`, the Docker volume). One thread per phone number (last 30 messages) and resource-scoped working memory per person: name, lasting facts, and their deals (what, other side, cost, renewal, status from a fixed set: found, checking, waiting_for_them, negotiating, agreed, no_deal, dropped; `agreed` needs the other side's words as evidence). Settings, the checked document and the Google address sit in the thread's metadata.
   - Pariti's tools (Mastra `createTool`): `track_deal`, `follow_up`, `check_document`, `message_for_other_side`, `read_their_reply`, `call_customer`, `call_other_side`. `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
   - Google through [Composio](https://composio.dev)'s Mastra provider: a fixed set of Gmail, Drive and Calendar tools per person (Composio user id = phone digits): fetch and read email, get attachments, create a draft (never send), find and download Drive files, list and create calendar events. A file from Gmail or Drive goes to `check_document` by its download link. Connected from the settings page (`/google/start`, `/google/callback`); Composio keeps one connection per toolkit, so the sign-in chains three Composio pages. Set `COMPOSIO_API_KEY`.
+  - Weekly check-in: a person with open deals always has one planned run of the same `follow-up` workflow with `weekly: true` (every `WEEKLY_HOURS`, default 168). It wakes the agent with their open deals; the agent writes one short summary and next step on WhatsApp, and the next check-in is planned. Nothing open: no check-in.
+  - Onboarding call: offered on the first message and right after linking the website account ("call me", or "Call me now" on `/app`). The voice agent interviews them (phone, internet, energy, insurance, rent, subscriptions: provider, cost, renewal, goal) and saves each with `track_deal` and `remember`. When the call ends, whoever hung up, `bot.py` sends the transcript to the server, which runs it as a turn of the chat agent: it saves anything missed into working memory and deals and writes the next step on WhatsApp. The chat continues from there.
   - Follow-ups are Mastra workflow runs: `follow-up` sleeps until the time is due (`sleepUntil`), then runs the agent with "[Your own follow-up is due: …]" and sends its answer on WhatsApp. `follow_up` starts a run; a new one for the same deal cancels the old. After every turn an output processor plans a follow-up in two days for each open deal that has none, so no deal is left without a next step.
   - Durability: runs are stored in the LibSQL file. On start the server calls `startWorkers()` and `restartAllActiveWorkflowRuns()`; Mastra's recovery loop (every 20 s) restarts a sleeping run once the lease of the stopped process has expired (15 s), and the run fires at its time, or at once if that time passed while the server was down. Tested by stopping a process with a sleeping run and starting another. One server process per LibSQL file: Mastra's in-process event bus does not support several instances on one store. Chats kept by the old agent in `chats.json` are not imported.
-- `voice/whatsapp.ts`: WhatsApp glue: Meta webhook parsing and sending, media download, voice note transcription, the settings link and the Google sign-in hand-off.
-- `voice/server.ts`: the HTTP server: `/meta`, `/settings`, `/google/*`, `/voice/brief` and `/voice/tool` for the voice agent, and call placing.
+- `voice/whatsapp.ts`: channel glue: Meta webhook parsing and sending, media download, voice note transcription, the email ingest, the settings link and the Google sign-in hand-off. Outside WhatsApp's 24-hour window Meta refuses free messages (error 131047, reported on the webhook as a failed status): the server then sends the template in `META_TEMPLATE` and logs it; without one it logs that the message was not delivered.
+- `voice/server.ts`: the HTTP server, [Hono](https://hono.dev) on Node: `/meta`, `/settings`, `/account`, `/link/code`, `/google/*`, `/voice/brief` and `/voice/tool` for the voice agent, `/call-me`, `/email`. Mastra's own server routes were not used: its server adapter also mounts Mastra's built-in `/api/agents`, `/api/memory` and `/api/workflows` routes, which would expose everyone's memory without our own auth.
 - `voice/agent/bot.py`: the voice agent, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
   - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory and deals from Mastra, document findings, tools as JSON schemas). It passes every tool call back to the server, which runs the same Mastra and Composio tools as the chat.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
   - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Pariti call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
-- `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
+- `bridge/`: an earlier Rust phone bridge for Twilio, not used. See `bridge/README.md`.
 - Settings page (`web/app/settings`): write “settings” to Pariti on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Pariti remembers and the conversation, forgets single facts or deletes everything.
 - Website account (`web/app/app`, Clerk): sign in on pariti.co, and `/app` shows a "Link WhatsApp" button: a wa.me link that writes “link CODE” to Pariti. The code (6 characters, 15 minutes, one use) comes from the agent server (`POST /link/code`) for the Clerk user id. When the message arrives, the server keeps the link in Mastra's LibSQL store (a thread `clerk-<id>` whose metadata holds the phone number) and answers “Linked to your Pariti account”. The page asks every 3 seconds until then, and afterwards shows the settings page's content, read through `/account?clerk=<id>`. The website checks the sign-in with Clerk and calls the server with `VOICE_SECRET`; the browser never sees it. Google sign-in from there returns to `/app`.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
@@ -160,12 +164,14 @@ Agent, on a server with a public address:
 
 ```
 cd voice
-cp .env.example .env         # Meta, Gemini and Twilio settings, PUBLIC_URL, VOICE_SECRET
+cp .env.example .env         # Meta, Gemini, SIP and Composio settings, PUBLIC_URL, VOICE_SECRET
 docker compose up -d                    # images built from main by GitHub Actions
 docker compose --profile caddy up -d    # also serve HTTPS with Caddy: set PUBLIC_HOST, needs free ports 80/443
 ```
 
 Point the Meta app's webhook at `PUBLIC_URL/meta` and subscribe to `messages` and `calls`. Set the website's `VOICE_URL` secret to `PUBLIC_URL`.
+
+Email in: in Cloudflare, pariti.co → Email Routing → Settings: turn on Subaddressing; Routing rules → Custom address `bills@pariti.co` → action "Send to a Worker" → `haggle`. Then `bills+<anything>@pariti.co` reaches the Worker's `email()` handler.
 
 Agent, on a laptop:
 

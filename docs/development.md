@@ -21,6 +21,15 @@ On a laptop (Node 24, and `uv` for the voice agent): `./dev setup` once. It asks
 
 A local copy never gets the WhatsApp and phone-line keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`), so it cannot answer the real number. `DEV_WHATSAPP=1 ./dev setup` copies them on purpose; do it only when production is not using the same number for the test.
 
+Checks on your machine (real Gemini; WhatsApp and the phone line switched off, sends only logged):
+
+```
+cd voice
+npx tsc -p .                                  # types; the site: cd web && npx next typegen && npx tsc --noEmit
+node --env-file=.env smoke.ts                 # routes, onboarding call into memory, weekly check-in (72 s), bill by email
+DATA_DIR=/tmp/x node --env-file=.env composio-check.ts <phone digits>   # Gmail, Drive, draft, calendar via the agent; deletes what it made
+```
+
 ## Dev (shared test copy)
 
 Push to the `dev` branch:
@@ -65,7 +74,7 @@ GitHub never shows a secret's value, not even to the team. To change one: `gh se
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | website login |
 | `META_TOKEN`, `META_PHONE_ID`, `META_VERIFY_TOKEN` | WhatsApp (production only) |
 | `SIP_USER`, `SIP_PASSWORD`, `SIP_DOMAIN` | the Zadarma phone line (production only) |
-| `TWILIO_*` | Twilio calls, blocked until its identity check passes |
+| `META_TEMPLATE` | WhatsApp template sent outside the 24-hour window (production only) |
 | `CLOUDFLARE_API_TOKEN` | website deploys |
 
 Every use of these keys is billed to the owner's accounts. Keep them out of code, chats and screenshots.
