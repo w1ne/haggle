@@ -4,7 +4,7 @@ An AI agent that negotiates contracts and quotes for you. Call it or message it 
 
 Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
-- Website: https://haggle.shylenkoa.workers.dev
+- Website: https://pariti.co (also https://haggle.shylenkoa.workers.dev)
 - WhatsApp: +1 555 653 0920 (Meta test number, only for phones on its allowed list)
 
 ## Product direction (December 2026)
