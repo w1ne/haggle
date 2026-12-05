@@ -7,7 +7,7 @@ import { Show, UserButton } from "@clerk/nextjs";
 export function AccountBar() {
   return (
     <div className="flex items-center justify-end gap-4 px-5 pt-3 text-sm">
-      <a href="/app" className="text-zinc-400 hover:text-white">
+      <a href="/app" className="text-muted hover:text-ink">
         Your Pariti
       </a>
       <Show when="signed-in">

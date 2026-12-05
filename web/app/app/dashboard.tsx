@@ -30,7 +30,7 @@ export function Dashboard() {
     return body.message ?? body.error ?? "Failed.";
   };
 
-  if (error && !a) return <main className="mx-auto max-w-2xl px-6 py-16 text-zinc-300">{error}</main>;
-  if (!a) return <main className="mx-auto max-w-2xl px-6 py-16 text-zinc-500">Loading…</main>;
+  if (error && !a) return <main className="page py-16">{error}</main>;
+  if (!a) return <main className="page py-16 text-muted">Loading…</main>;
   return a.linked ? <AccountView a={a} change={change} justConnected={justConnected} callMe={callMe} /> : <WhatsappFirst />;
 }

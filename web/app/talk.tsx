@@ -18,6 +18,7 @@ export default function Talk({ context = "" }: { context?: string }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const stop = useRef<() => void>(() => {});
+  const said = useRef<Line[]>([]); // the conversation so far, for the end of the session
   const [phone, setPhone] = useState("");
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
@@ -44,6 +45,11 @@ export default function Talk({ context = "" }: { context?: string }) {
       session?.close();
       session = undefined;
       setState("idle");
+      // The visitor may have given their WhatsApp number: then Pariti keeps the conversation for that chat.
+      const t = said.current.map((l) => `${l.who === "you" ? "Them" : "Pariti"}: ${l.text}`).join("\n");
+      said.current = [];
+      if (/\d|plus|twenty|thirty|harminc|húsz/i.test(t))
+        fetch("/api/talk/end", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transcript: t }) }).catch(() => {});
     };
     stop.current = end;
     try {
@@ -68,11 +74,15 @@ export default function Talk({ context = "" }: { context?: string }) {
         playing.push(src);
         src.onended = () => (playing = playing.filter((p) => p !== src));
       };
-      const say = (who: Line["who"], text: string) =>
+      const say = (who: Line["who"], text: string) => {
+        const last = said.current[said.current.length - 1];
+        if (last?.who === who) last.text += text;
+        else said.current.push({ who, text });
         setLines((l) => {
           const last = l[l.length - 1];
           return last?.who === who ? [...l.slice(0, -1), { who, text: last.text + text }] : [...l, { who, text }];
         });
+      };
 
       const ai = new GoogleGenAI({ apiKey: pass.token, httpOptions: { apiVersion: "v1alpha" } });
       session = await ai.live.connect({

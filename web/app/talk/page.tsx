@@ -5,11 +5,14 @@ export const metadata = { title: "Talk to Pariti" };
 
 export default function TalkPage() {
   return (
-    <main style={{ maxWidth: 640, margin: "0 auto", padding: "48px 20px" }}>
-      <h1 style={{ fontSize: 32, fontWeight: 600, marginBottom: 8 }}>Talk to Pariti</h1>
-      <p style={{ opacity: 0.75, marginBottom: 24 }}>
-        Tell Pariti about a bill or contract. It asks a few questions, then you send the bill on WhatsApp and it gets to work.
+    <main className="page py-16">
+      <h1 className="title">Talk to Pariti</h1>
+      <p className="text-muted">
+        Tell Pariti about a bill or contract. It asks a few questions, then you send the bill on WhatsApp and it gets to work. Give it your WhatsApp number in the call and it remembers the conversation there.
       </p>
+      <a className="btn-quiet" href="/wa">
+        Chat on WhatsApp instead
+      </a>
       <Talk />
     </main>
   );

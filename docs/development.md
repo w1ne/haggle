@@ -28,6 +28,7 @@ cd voice
 npx tsc -p .                                  # types; the site: cd web && npx next typegen && npx tsc --noEmit
 node --env-file=.env smoke.ts                 # routes, onboarding call into memory, weekly check-in (72 s), bill by email
 DATA_DIR=/tmp/x node --env-file=.env composio-check.ts <phone digits>   # Gmail, Drive, draft, calendar via the agent; deletes what it made
+node --env-file=.env inbox-check.ts <phone digits>                      # bills found in Gmail/Drive -> proposal -> yes -> draft; triggers; deletes what it made
 ```
 
 ## Dev (shared test copy)
@@ -45,6 +46,7 @@ git push
 - Agent server: https://pariti-dev.162-19-181-210.sslip.io
 - It has its own database. Gemini, Composio (Gmail, Drive, Calendar) and Clerk work.
 - Dev shares production's WhatsApp number and phone line (same `META_*` and `SIP_*` keys); testers listed in `DEV_NUMBERS` reach dev. Production's server has `DEV_URL=https://pariti-dev.162-19-181-210.sslip.io` and `DEV_NUMBERS=<tester digits, comma-separated>`, and passes every Meta event whose people are all testers (messages, delivery statuses, calls either way) to dev's `/meta` unchanged, signature included. Everything else stays on production. Dev runs with `SIP_INBOUND=0`, so it places calls from the shared line but leaves incoming calls to production, and its follow-ups and check-ins only reach people in its own database. Dev never registers webhooks or changes Meta settings.
+- Composio sends trigger events (new bills in Gmail and Drive) to one webhook per project: production's `/composio`. Production passes events of `DEV_NUMBERS` to dev, like Meta's.
 - Dev's `APP_URL=https://dev.pariti.co`, so dashboard links open the dev site.
 - When it works, merge `dev` into `main` (merge, never rebase).
 

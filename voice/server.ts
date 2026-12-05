@@ -7,7 +7,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { serve } from "@hono/node-server";
 import { PLAIN } from "./plain.ts";
 import { NEGOTIATION_OUTCOME, callInstructions, type Negotiation } from "./negotiator.ts";
-import { VOICES, account, callEnded, changeAccount, digits, disconnectGoogle, googleOn, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
+import { VOICES, account, callEnded, composioEvent, verifyComposio, webCallEnded, changeAccount, digits, disconnectGoogle, googleOn, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
 import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaFailures, metaMessages, metaSend, metaSigned, token, whatsapp } from "./whatsapp.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;
@@ -174,7 +174,7 @@ async function settingsPage(who: string, googleConnect: string | null) {
     voices: VOICES,
     integrations: [
       { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
-      { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
+      { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}. Pariti watches them for new bills and only writes drafts.` : "Lets Pariti find your bills in your mail and files, draft emails to providers, and add renewal dates to your calendar.") : "Google sign-in is being set up." },
       { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
     ],
     googleConnect,
@@ -317,6 +317,12 @@ app.post("/voice/tool", async (c) => {
   return c.json({ result: await voiceAct(from, name, args, metaSend).catch((e) => `Failed: ${e instanceof Error ? e.message : e}`) });
 });
 
+// The website's browser voice session ended (web/app/talk.tsx): kept only for a WhatsApp number given in it.
+app.post("/voice/web", async (c) => {
+  const { transcript = "" } = await body(c);
+  return c.json({ kept: !!(await webCallEnded(String(transcript))) });
+});
+
 // "Call me": from the dashboard (the signed-in person's linked number) or a number typed on the site.
 const rang: { to: string; at: number }[] = []; // calls placed on request in the last hour
 app.post("/call-me", async (c) => {
@@ -343,6 +349,19 @@ app.post("/call-me", async (c) => {
 app.post("/email", async (c) => {
   const r = await emailIn(await c.req.arrayBuffer(), c.req.header("x-to") ?? "", metaSend, phone);
   return c.json(r, r.ok ? 200 : 404);
+});
+
+// Composio trigger events (new bills in Gmail or Drive), signed with the project's webhook secret.
+// Like /meta, events of tester numbers go to the dev server unchanged.
+app.post("/composio", async (c) => {
+  const raw = await c.req.text();
+  const e = await verifyComposio(raw, (k) => c.req.header(k)).catch((err) => (console.error("composio webhook:", err.message), null));
+  if (!e) return c.json({}, 401);
+  if (env("DEV_URL") && DEV_NUMBERS.includes(digits(e.userId))) {
+    const headers = Object.fromEntries(["content-type", "webhook-id", "webhook-signature", "webhook-timestamp", "x-composio-webhook-version"].map((k) => [k, c.req.header(k) ?? ""]));
+    fetch(`${env("DEV_URL")}/composio`, { method: "POST", body: raw, headers, signal: AbortSignal.timeout(5000) }).catch((err) => console.error(`dev forward: ${err.message}`));
+  } else composioEvent(e).catch((err) => console.error("composio event:", err.message));
+  return c.json({ ok: true });
 });
 
 app.notFound((c) => c.json({}, 404));

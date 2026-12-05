@@ -36,7 +36,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         {/* Sign-in only when Clerk keys are set; without them the pages are exactly as before. */}
         {clerkOn() ? (
-          <ClerkProvider>
+          <ClerkProvider
+            appearance={{
+              variables: { colorPrimary: "#d9663f", colorPrimaryForeground: "#faf5ec", colorForeground: "#1f3d36", colorMutedForeground: "#4f625c", colorBackground: "#fffdf8", colorInput: "#fffdf8", colorBorder: "#e3d8c3", fontFamily: "var(--font-inter), system-ui, sans-serif", borderRadius: "1rem" },
+            }}
+          >
             <AccountBar />
             {children}
           </ClerkProvider>

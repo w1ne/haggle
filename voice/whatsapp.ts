@@ -55,6 +55,7 @@ export async function googleFinish(state: string, status = "") {
   if (next) return A.connectLink(n, next, callback(state));
   await A.setMeta(n, { google: undefined }); // read the address again
   await A.googleEmail(n);
+  A.googleConnected(n).catch((e) => console.error("google connected:", e.message)); // starts looking for bills
   return doneUrl(kind, n);
 }
 export const googleConnectUrl = (t: string, back = "") =>
@@ -79,10 +80,17 @@ export async function sendTemplate(to: string, body: string) {
     .catch((e) => console.error(`whatsapp: template ${name} to …${to.slice(-4)} failed: ${e.message}`));
 }
 
-export const metaSend: Send = async (to, body) => {
+export const metaSend: Send = async (to, body, buttons) => {
   const n = A.digits(to);
   // A server without WhatsApp keys (local, dev) logs the start of each message instead of sending it.
-  if (!env("META_TOKEN") || !env("META_PHONE_ID")) return console.log(`whatsapp: not set up on this server; skipped a message to …${n.slice(-4)}: ${JSON.stringify(body.slice(0, 1000))}`);
+  if (!env("META_TOKEN") || !env("META_PHONE_ID")) return console.log(`whatsapp: not set up on this server; skipped a message to …${n.slice(-4)}: ${JSON.stringify(body.slice(0, 1000))}${buttons ? ` [${buttons.join(" | ")}]` : ""}`);
+  if (buttons?.length) {
+    // Reply buttons (Meta interactive message): the tap comes back as a message with the button's title.
+    const interactive = { type: "button", body: { text: body.slice(0, 1024) }, action: { buttons: buttons.slice(0, 3).map((t, i) => ({ type: "reply", reply: { id: `b${i}`, title: t.slice(0, 20) } })) } };
+    const out = await graph("messages", { to: n, type: "interactive", interactive }).catch((e: Error & { code?: number }) => (console.error(`whatsapp buttons to …${n.slice(-4)}: ${e.message}`), e.code === OUTSIDE_WINDOW ? sendTemplate(n, body).then(() => null) : null));
+    if (out?.messages?.[0]?.id) recent.set(out.messages[0].id, { to: n, body });
+    return;
+  }
   for (let i = 0; i < body.length; i += 4000) {
     const part = body.slice(i, i + 4000);
     const out = await graph("messages", { to: n, type: "text", text: { body: part } }).catch((e: Error & { code?: number }) => {
@@ -149,7 +157,8 @@ export function metaMessages(body: any): Record<string, string>[] {
         const file = m.image ?? m.document ?? m.audio;
         out.push({
           From: m.from,
-          Body: m.text?.body ?? file?.caption ?? "",
+          // Typed text, a tapped reply button (ours, or a template's quick reply), or a file's caption.
+          Body: m.text?.body ?? m.interactive?.button_reply?.title ?? m.button?.text ?? file?.caption ?? "",
           NumMedia: file ? "1" : "0",
           ...(file ? { MediaUrl0: `meta:${file.id}`, MediaContentType0: file.mime_type ?? "application/octet-stream" } : {}),
         });

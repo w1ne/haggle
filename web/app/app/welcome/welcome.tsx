@@ -33,16 +33,16 @@ export function Welcome() {
   }, [isLoaded, isSignedIn, signIn, signOut, router]);
 
   return (
-    <main className="mx-auto max-w-2xl space-y-4 px-6 py-16 text-zinc-300">
+    <main className="page py-16">
       {error ? (
         <>
-          <p>{error} Write <span className="font-mono text-white">dashboard</span> to Pariti on WhatsApp for a new one.</p>
-          <a className="inline-block rounded-xl bg-lime-300 px-5 py-3 font-medium text-black" href={`/wa?text=${encodeURIComponent("dashboard")}`}>
+          <p>{error} Write <span className="font-mono text-ink">dashboard</span> to Pariti on WhatsApp for a new one.</p>
+          <a className="btn" href={`/wa?text=${encodeURIComponent("dashboard")}`}>
             Open WhatsApp
           </a>
         </>
       ) : (
-        <p className="text-zinc-500">Signing you in…</p>
+        <p className="text-muted">Signing you in…</p>
       )}
     </main>
   );
