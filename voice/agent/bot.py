@@ -38,8 +38,8 @@ SERVER = os.environ.get("SERVER_URL", "http://127.0.0.1:8787")
 SECRET = {"x-voice-secret": os.environ["VOICE_SECRET"]}
 
 
-# Pipecat always names a voice ("Charon") and a speech language. Our browser voice, which sounds
-# better, leaves both to the model: do the same here unless GEMINI_VOICE names a voice.
+# Pipecat always names a voice and a speech language. Our browser voice, which sounds better,
+# leaves both to the model: do the same, unless the person chose a voice on their settings page.
 _live_connect = genai_live.AsyncLive.connect
 
 
@@ -47,7 +47,8 @@ def _connect_with_model_voice(self, *, model, config=None):
     speech = getattr(getattr(config, "generation_config", None), "speech_config", None)
     if speech is not None:
         speech.language_code = None
-        if not os.environ.get("GEMINI_VOICE"):
+        voice = speech.voice_config and speech.voice_config.prebuilt_voice_config
+        if not voice or voice.voice_name == "auto":
             speech.voice_config = None
     return _live_connect(self, model=model, config=config)
 
@@ -86,7 +87,7 @@ def gemini_for(brief: dict) -> "Gemini":
         settings=GeminiLiveLLMService.Settings(
             model=os.environ.get("GEMINI_MODEL", "gemini-4-live"),
             language=brief["language"],
-            voice=os.environ.get("GEMINI_VOICE", "Charon"),
+            voice=brief.get("voice") or "auto",
         ),
         http_options=HttpOptions(api_version="v1beta"),
     )

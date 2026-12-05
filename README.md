@@ -117,6 +117,7 @@ There are four ways in, and one agent behind them.
   - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Haggle call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
 - `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
+- Settings page (`web/app/settings`): write “settings” to Haggle on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Haggle remembers and the conversation, forgets single facts or deletes everything.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
 
 ### Rules the agent keeps

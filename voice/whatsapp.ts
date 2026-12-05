@@ -24,7 +24,10 @@ type Chat = {
   review?: ReplyReview;
   busy?: boolean;
   memory?: string[]; // lasting facts about this person, kept across chats and calls
+  settings?: Settings;
 };
+export type Settings = { voice?: string; language?: "auto" | "Hungarian" | "English" };
+export const VOICES = ["auto", "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Sulafat", "Achird"];
 // Chats survive a restart: kept in a small local file (documents waiting to be checked are not).
 const STORE = env("CHATS_FILE", new URL("./.data/chats.json", import.meta.url).pathname);
 const chats = new Map<string, Chat>();
@@ -60,6 +63,52 @@ export function voiceContext(from: string) {
       return `${i + 1}. ${f.label}. Risk: ${f.risk} Ask: ${f.ask}${f.fallback ? ` Settle for: ${f.fallback}` : ""}${v ? ` Worth ${Math.round(v)} ${x.currency}${f.certain ? "" : " at risk"}.` : ""}${o ? ` Status: ${o}.` : ""}`;
     }),
   ].join("\n");
+}
+
+// --- The settings page: one private link per person, signed with VOICE_SECRET. ---
+const LINK_DAYS = 7;
+const sign = (n: string, exp: number) => createHmac("sha256", env("VOICE_SECRET")).update(`${n}.${exp}`).digest("base64url").slice(0, 32);
+export function settingsLink(from: string) {
+  const n = from.replace(/\D/g, "");
+  const exp = Math.floor(Date.now() / 1000) + LINK_DAYS * 86400;
+  return `${WEB}/settings?t=${n}.${exp}.${sign(n, exp)}`;
+}
+// The phone number a settings link belongs to, or null.
+export function linkOwner(t: string) {
+  const [n, e, sig] = String(t).split(".");
+  const exp = Number(e);
+  if (!n || !exp || exp < Date.now() / 1000 || !sig || sign(n, exp) !== sig) return null;
+  return n;
+}
+export const settingsOf = (from: string): Settings => chats.get(key(from))?.settings ?? {};
+// What the page shows: the person's settings, memory and conversation (text only).
+export function account(from: string) {
+  const c = chats.get(key(from));
+  return {
+    settings: c?.settings ?? {},
+    memory: c?.memory ?? [],
+    chat: (c?.history ?? [])
+      .map((t) => ({ who: t.role === "user" ? "you" : "haggle", text: t.parts.filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join("\n").trim() }))
+      .filter((t) => t.text),
+    document: c?.extraction ? `${c.extraction.title} from ${c.extraction.vendor.name}` : null,
+  };
+}
+export function changeAccount(from: string, a: { settings?: Settings; forget?: number; erase?: boolean }) {
+  const k = key(from);
+  if (a.erase) {
+    chats.delete(k);
+    save();
+    return;
+  }
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  if (a.settings) {
+    const v = a.settings.voice;
+    const l = a.settings.language;
+    c.settings = { voice: VOICES.includes(v ?? "") ? v : "auto", language: l === "Hungarian" || l === "English" ? l : "auto" };
+  }
+  if (typeof a.forget === "number") c.memory = (c.memory ?? []).filter((_, i) => i !== a.forget);
+  save();
 }
 
 export const memoryOf = (from: string) => (chats.get(key(from))?.memory ?? []).join("\n");
@@ -385,6 +434,9 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       for (let i = 0; i < n; i++) c.files.push({ data: await media(p[`MediaUrl${i}`]), type: p[`MediaContentType${i}`] });
       text = `[The customer attached ${n} file(s): ${c.files.map((f) => f.type).join(", ")}]\n${text}`;
     } else if (text.length > 300 && !c.audit) c.pasted = text;
+    if (/^(settings|beállítások|my data)$/i.test(text)) {
+      return await send(from, `Your settings and everything I keep about you: ${settingsLink(from)}\nThe link is only for you and works for ${LINK_DAYS} days.`);
+    }
     if (/^(new|reset|start over)$/i.test(text)) {
       chats.delete(from);
       return await send(from, "Cleared. Send me the next document.");

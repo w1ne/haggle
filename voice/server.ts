@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { PLAIN } from "./plain.ts";
-import { VOICE_TOOLS, graph, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICES, VOICE_TOOLS, account, changeAccount, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -35,8 +35,13 @@ const calls = new Map<string, Call>();
 const rang: { to: string; at: number }[] = []; // calls we placed on request in the last hour
 
 // You speak first, so pick the opening language from the caller's country code, then follow the caller.
+// A language the person chose on their settings page wins.
+const lang = (number: string) => {
+  const chosen = settingsOf(number).language;
+  return chosen && chosen !== "auto" ? chosen : number.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English";
+};
 const opening = (number: string) =>
-  `You speak Hungarian and English fluently, and other languages well. Open in ${number.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English"}. If the caller answers in another language, switch to it at once and stay in it.`;
+  `You speak Hungarian and English fluently, and other languages well. Open in ${lang(number)}. If the caller answers in another language, switch to it at once and stay in it.`;
 
 function instructions(b: Brief) {
   if (b.inbound && b.context)
@@ -445,6 +450,28 @@ const server = createServer(async (req, res) => {
       return;
     }
     // The voice agent asks what to say to this caller, and hands back every tool call.
+    // The settings page (web/app/settings), through the website with the shared secret.
+    if (url.pathname === "/settings") {
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
+      let body: any = {};
+      if (req.method === "POST") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        body = JSON.parse(raw || "{}");
+      }
+      const who = linkOwner(body.t ?? url.searchParams.get("t") ?? "");
+      if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Haggle on WhatsApp for a new one." });
+      if (req.method === "POST") changeAccount(who, body);
+      return json(res, 200, {
+        number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
+        voices: VOICES,
+        integrations: [
+          { name: "WhatsApp", state: "connected", detail: "Chat and calls with Haggle on this number." },
+          { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Haggle calls and answers from its own number." : "Haggle's own phone number is being set up." },
+        ],
+        ...account(who),
+      });
+    }
     if (url.pathname === "/voice/brief" || url.pathname === "/voice/tool") {
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
       if (req.method === "GET") {
@@ -452,7 +479,8 @@ const server = createServer(async (req, res) => {
         const b: Brief = { to: from, customer: "", job: "", provider: "gemini", inbound: true, chat: true, context: voiceContext(from), memory: memoryOf(from) };
         return json(res, 200, {
           instructions: instructions(b),
-          language: from.replace(/\D/g, "").startsWith("36") ? "hu-HU" : "en-US",
+          language: lang(from) === "Hungarian" ? "hu-HU" : "en-US",
+          voice: settingsOf(from).voice || "auto",
           tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...VOICE_TOOLS],
         });
       }
