@@ -9,7 +9,32 @@ Hackathon project (AI Builders Hackathon, Budapest, Dec 2026).
 
 ## Product direction (December 2026)
 
-Haggle is a personal negotiation agent for freelancers, small businesses and consumers. It finds opportunities to reduce costs, researches alternatives, negotiates through email and voice with user approval, and verifies the outcome. Start with supplier quotations and renewals; expand only after proving value. Do not become a generic email assistant.
+### Vision
+
+Haggle started as a renegotiator for mobile and home internet contracts. Its one job is to bring the price down. That is still the first product.
+
+The larger aim: Haggle is the agent that holds every contract a foreign resident has in the new country. It makes sure that the resident pays what a well-informed local pays.
+
+The people who overpay most are not uninformed. They cannot make the call: the language is wrong, the rules are unfamiliar, and they do not know what a normal price is.
+
+The start is narrow: one country, one language community, the top three telecom providers of that country, and only mobile and home internet contracts. The goal is to be the default answer in the groups of that community when someone asks how to deal with a provider.
+
+What Haggle does:
+
+1. The user uploads bills or contracts. Haggle gives a summary in the language of the user: the price, the end date, the cancellation deadline, and what other customers of that provider got.
+2. Haggle contacts the provider in the local language when the user has the most leverage: before a renewal or after a price change. It writes first and calls if necessary. Before the first contact, the user signs a mandate (a written permission to act for the user).
+3. The user approves each change before it binds. The user gets the transcript and the terms before and after.
+4. If the provider does not move, Haggle switches the user to a different provider.
+
+Why it gets better with each user: Haggle records each outcome per provider, so the lowest known price becomes more exact. Haggle puts the customers who renew in the same month into one request.
+
+How it earns: a flat monthly fee, not a share of the savings. When a switch happens, Haggle adds a commission and shows it. Haggle shows the stay offer and the switch offer side by side.
+
+How it spreads: community groups, relocation firms, and employers that hire people from other countries. Each win gives a receipt that the user can share.
+
+Where it goes: telecom first. Then energy, insurance and bank fees. Then other language communities, then the next country. At the end, Haggle is the agent of record for the household: it holds the mandate and the calendar for each recurring contract.
+
+What Haggle is not: a bill app for everyone, a medical-bill service, a US product, or a generic email assistant.
 
 ### Competitive research
 
@@ -22,6 +47,8 @@ Haggle is a personal negotiation agent for freelancers, small businesses and con
 | [BargIQ](https://bargiq.com) | Personal negotiation workflows | Evidence-backed execution and follow-up |
 
 These are research hypotheses, not verified competitive advantages. Review actual product demos, onboarding, pricing, channels, approval controls, savings methodology and customer evidence. Record source URLs, dates, gaps and reproducible benchmark scenarios. Include adjacent refund, dispute and car-buying agents. Recheck naming conflicts with Haggl before brand investment.
+
+The advantages in the table were written for a wider product. Check each one again against the narrow start in the vision.
 
 ### Negotiation intelligence
 
@@ -37,6 +64,8 @@ Implement original, versioned playbooks rather than copying book text or relying
 
 Each stage requires reproducible tests and a demonstrated workflow before marking it complete. Preserve the existing architecture and reuse the audit and reply engines.
 
+All stages apply to the narrow start in the vision: mobile and home internet contracts with three providers, for one language community.
+
 | Stage | Deliverable | Exit gate |
 |---|---|---|
 | 0 | Baseline and competitor research | Existing audit/reply and channel tests recorded; dated comparison matrix and benchmark fixtures |
@@ -44,7 +73,9 @@ Each stage requires reproducible tests and a demonstrated workflow before markin
 | 2 | Negotiation playbooks and evaluations | Versioned tactics, deterministic limits and cost calculations; scripted counterparties test counteroffers, objections, no-deal and adversarial content |
 | 3 | Proactive discovery and follow-ups | Opt-in quote/renewal detection, deduplication, scheduled reminders, stop controls, Gmail history reconciliation and approval-gated sending |
 | 4 | Voice and multichannel negotiation | Real consenting test participants complete a case across Gmail, WhatsApp and telephone; disclosure, authorization and handoff verified |
-| 5 | Commercial pilot | Ten consenting pilot users targeted; measure completed cases, actual savings, failure rate, user effort and willingness to pay; test outcome-based pricing without claiming projected savings as achieved |
+| 5 | Commercial pilot | Ten consenting pilot users targeted; measure completed cases, actual savings, failure rate, user effort and willingness to pay; test the flat monthly fee without claiming projected savings as achieved |
+
+No stage covers these parts of the vision yet: the signed mandate, the switch to a different provider, the outcome record per provider, and the one request for customers who renew in the same month.
 
 ### Architecture and safety
 
