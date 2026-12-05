@@ -590,7 +590,7 @@ Write like a person on WhatsApp: short, in the customer's language, no headings.
 type Turn = { role: string; parts: any[] };
 
 // One step of the chat agent: the model's turn, which may hold text and tool calls.
-async function think(history: Turn[], memory = ""): Promise<Turn> {
+async function think(history: Turn[], memory = "", noTools = false): Promise<Turn> {
   // The model needs the conversation to open with something the customer said.
   let turns = history.slice(-30);
   while (turns.length && !(turns[0].role === "user" && turns[0].parts.some((p) => p.text))) turns = turns.slice(1);
@@ -601,7 +601,7 @@ async function think(history: Turn[], memory = ""): Promise<Turn> {
     config: {
       systemInstruction:
         SYSTEM + `\n\nNow: ${new Date().toISOString().slice(0, 16)} UTC.` + (memory ? `\n\nWhat you remember about this person, and their deals:\n${memory}` : "\n\nThis person is new: you remember nothing about them yet."),
-      tools: [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
+      tools: noTools ? undefined : [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
     },
   });
   const content = res.candidates?.[0]?.content;
@@ -651,8 +651,11 @@ async function run(from: string, c: Chat, text: string, send: Send, phone?: Phon
   c.busy = true;
   try {
     c.history.push({ role: "user", parts: [{ text }] });
-    for (let step = 0; step < 6; step++) {
-      const turn = await think(c.history, memoryOf(from));
+    for (let step = 0; step < 12; step++) {
+      // The last step must answer the person, not call more tools.
+      const last = step === 11;
+      if (last) c.history.push({ role: "user", parts: [{ text: "[Stop using tools now. Tell them in a few lines what you did and found.]" }] });
+      const turn = await think(c.history, memoryOf(from), last);
       c.history.push(turn);
       for (const p of turn.parts) if (p.text?.trim() && !p.thought) await send(from, p.text.trim());
       const calls = turn.parts.filter((p) => p.functionCall);
