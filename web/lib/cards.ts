@@ -11,9 +11,14 @@ export type Lang = "en" | "hu";
 export type Period = "month" | "year";
 type Base = { lang: Lang; demo?: boolean; other: string; what: string; currency: string; period?: Period };
 
-export type DealCard = Base & { kind: "deal"; amount?: number; renews?: string; noticeDays?: number; goal?: string; maxPrice?: number; status?: string };
+export type DealCard = Base & {
+  kind: "deal"; amount?: number; renews?: string; noticeDays?: number; goal?: string; maxPrice?: number; status?: string
+  renewsOn?: string; // ISO date, when known: the notice deadline is worked out from it
+  next?: { text: string; at?: number }; // the next action, e.g. "Pariti calls Yettel", and when
+};
 export type PlanCard = Base & { kind: "plan"; amount: number; target?: number; walkAway?: number; channel?: "call" | "write"; steps: string[] };
-export type OffersCard = Base & { kind: "offers"; amount?: number; offers: { label: string; amount: number; detail?: string }[] };
+export type Offer = { label: string; amount: number; detail?: string; lockInMonths?: number | null; permanent?: boolean };
+export type OffersCard = Base & { kind: "offers"; amount?: number; offers: Offer[] };
 export type DoneCard = Base & { kind: "done"; before: number; after: number; date: string; source?: string };
 export type Card = DealCard | PlanCard | OffersCard | DoneCard;
 
@@ -22,7 +27,43 @@ export const perYear = (amount: number, period: Period = "month") => amount * (p
 // What a new price saves in a year against the old one. Negative: it costs more.
 export const yearlySaving = (before: number, after: number, period: Period = "month") => perYear(before - after, period);
 // The cheapest offer's index, or -1.
-export const best = (offers: { amount: number }[]) => offers.reduce((b, o, i) => (b < 0 || o.amount < offers[b].amount ? i : b), -1);
+export const cheapest = (offers: { amount: number }[]) => offers.reduce((b, o, i) => (b < 0 || o.amount < offers[b].amount ? i : b), -1);
+
+// Which offer is best, from price AND terms. Rules, in order:
+//  - a temporary price never counts as best (it goes back up);
+//  - only offers that cost less than now count;
+//  - an offer without lock-in beats one with lock-in, unless the lock-in one saves at least
+//    10% of a year's current cost more (a small saving is not worth being tied in).
+// -1 when no offer qualifies, or when there is nothing to compare against.
+export const LOCK_IN_WORTH = 0.1;
+// Note: code judges price, lock-in and whether the price lasts. It does not judge what the plan contains
+// (data, speed): only like-for-like offers should go on one card.
+export function bestOffer(now: number | undefined, offers: Offer[], period: Period = "month"): { index: number; why: "no-lock-in" | "saves-most" | "only-lasting" | null } {
+  if (now == null || offers.length < 2) return { index: -1, why: null };
+  const scored = offers
+    .map((o, index) => ({ index, o, saving: yearlySaving(now, o.amount, period), locked: (o.lockInMonths ?? 0) > 0 }))
+    .filter((x) => x.o.permanent !== false && x.saving > 0);
+  const top = (xs: typeof scored) => xs.reduce<(typeof scored)[number] | null>((b, x) => (!b || x.saving > b.saving ? x : b), null);
+  const free = top(scored.filter((x) => !x.locked));
+  const locked = top(scored.filter((x) => x.locked));
+  const lasting = scored.length === 1 && offers.some((o) => o.permanent === false) ? "only-lasting" : null;
+  if (free && (!locked || locked.saving - free.saving < LOCK_IN_WORTH * perYear(now, period))) return { index: free.index, why: lasting ?? (locked ? "no-lock-in" : "saves-most") };
+  if (locked) return { index: locked.index, why: lasting ?? "saves-most" };
+  return { index: -1, why: null };
+}
+
+// The last day to cancel or change before a renewal: the renewal date minus the notice period.
+export function noticeDeadline(renewsOn: string, noticeDays: number) {
+  const d = new Date(`${renewsOn}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(renewsOn) || Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() - noticeDays);
+  return d;
+}
+const TZ = "Europe/Budapest";
+export const dayText = (d: Date, lang: Lang) => d.toLocaleDateString(lang === "hu" ? "hu-HU" : "en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+export const whenText = (at: number, lang: Lang) =>
+  new Date(at).toLocaleString(lang === "hu" ? "hu-HU" : "en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ });
+export const daysLeft = (d: Date, now = Date.now()) => Math.ceil((d.getTime() - now) / 86400_000);
 
 export function price(n: number, currency = "HUF", lang: Lang = "en") {
   // Forint the Hungarian way in both languages: "9 990 Ft".
@@ -43,7 +84,8 @@ export function check(c: Card): string | null {
   if (!str(c.other, 40) || !str(c.what, 60) || !/^[A-Z]{3}$/.test(c.currency ?? "")) return "other, what or currency";
   if (c.period && c.period !== "month" && c.period !== "year") return "period";
   if (c.kind === "plan" && (!num(c.amount) || !Array.isArray(c.steps) || c.steps.length > 4 || c.steps.some((s) => !str(s, 140)))) return "plan";
-  if (c.kind === "offers" && (!Array.isArray(c.offers) || !c.offers.length || c.offers.length > 3 || c.offers.some((o) => !num(o.amount) || !str(o.label, 24) || (o.detail != null && !str(o.detail, 80))))) return "offers";
+  if (c.kind === "offers" && (!Array.isArray(c.offers) || !c.offers.length || c.offers.length > 3 || c.offers.some((o) => !num(o.amount) || !str(o.label, 24) || (o.detail != null && !str(o.detail, 80)) || (o.lockInMonths != null && (!num(o.lockInMonths) || o.lockInMonths > 120))))) return "offers";
+  if (c.kind === "deal" && ((c.renewsOn != null && !/^\d{4}-\d{2}-\d{2}$/.test(c.renewsOn)) || (c.next != null && !str(c.next.text, 80)))) return "deal";
   // A receipt only for a real saving.
   if (c.kind === "done" && (!num(c.before) || !num(c.after) || c.after >= c.before || !str(c.date, 30))) return "done: needs before > after";
   return null;
@@ -98,11 +140,20 @@ export const WORDS = {
     now: "Now",
     aim: "Aim",
     ifAgreed: (s: string) => `If they agree: ${s} saved a year`,
-    byCall: "By phone · Pariti says it is an AI",
-    byWrite: "In writing · you approve every message",
+    byCall: "By phone · Pariti says it is an AI · nothing agreed without your tap",
+    byWrite: "In writing · you approve every message before it goes",
     offers: "Offers",
     yours: "What you pay now",
     best: "Best",
+    cheapest: "Cheapest",
+    lockIn: (m: number) => `${m}-month commitment`,
+    temporary: "Temporary price",
+    forNow: (s: string, period: string) => `${s} less ${period}, for now`,
+    noLockIn: "No commitment",
+    bestWhy: { "no-lock-in": "Best: saves without tying you in", "saves-most": "Best: saves the most", "only-lasting": "Best: the only saving that lasts" } as Record<string, string>,
+    deadline: "Cancel or change by",
+    daysLeft: (n: number) => (n < 0 ? "passed" : n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`),
+    next: "Next",
     saves: (s: string) => `saves ${s} a year`,
     more: (s: string) => `${s} more a year`,
     same: "same as now",
@@ -129,11 +180,20 @@ export const WORDS = {
     now: "Most",
     aim: "Cél",
     ifAgreed: (s: string) => `Ha elfogadják: évente ${s} megtakarítás`,
-    byCall: "Telefonon · a Pariti elmondja, hogy MI",
-    byWrite: "Írásban · minden üzenetet te hagysz jóvá",
+    byCall: "Telefonon · a Pariti elmondja, hogy MI · semmi nincs elfogadva a jóváhagyásod nélkül",
+    byWrite: "Írásban · minden üzenetet te hagysz jóvá, mielőtt elmegy",
     offers: "Ajánlatok",
     yours: "Amit most fizetsz",
     best: "Legjobb",
+    cheapest: "Legolcsóbb",
+    lockIn: (m: number) => `${m} hónap hűségidő`,
+    temporary: "Ideiglenes ár",
+    forNow: (s: string, period: string) => `${period} ${s}-tal kevesebb, egyelőre`,
+    noLockIn: "Nincs hűségidő",
+    bestWhy: { "no-lock-in": "Legjobb: megtakarítás hűségidő nélkül", "saves-most": "Legjobb: ez spórol a legtöbbet", "only-lasting": "Legjobb: az egyetlen tartós megtakarítás" } as Record<string, string>,
+    deadline: "Felmondás vagy módosítás eddig",
+    daysLeft: (n: number) => (n < 0 ? "lejárt" : n === 0 ? "ma" : n === 1 ? "holnap" : `${n} nap múlva`),
+    next: "Következő",
     saves: (s: string) => `évente ${s} megtakarítás`,
     more: (s: string) => `évente ${s}-tal több`,
     same: "ugyanannyi",
