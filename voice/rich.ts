@@ -387,7 +387,7 @@ function callCard(s: RichState, l: Lang, d: Deal, customer: string): Rich {
 async function towardsCall(d: Deal, c: TapCtx) {
   const t = T[c.lang];
   if (!c.call) return void (await c.send(c.from, t.noPhoneLine));
-  if (!d.otherPhone) {
+  if (!d.otherPhone || !phoneNumber(d.otherPhone)) {
     c.state.awaiting = { deal: d.id, field: "phone", at: Date.now() };
     return void (await c.send(c.from, t.askPhone(d.other ?? d.what)));
   }
@@ -410,9 +410,10 @@ export function phoneNumber(s: string) {
 // Numbers Pariti will not ring, whatever was approved: Hungarian premium and special ranges (06 81/90/91),
 // short codes, and international premium-rate ranges that toll fraud uses. Calls also have limits.
 const PREMIUM = [/^\+3681/, /^\+3690/, /^\+3691/, /^\+44(9|87|70)/, /^\+1900/, /^\+1976/, /^\+882/, /^\+883/, /^\+881/, /^\+979/, /^\+808/];
+// The number to dial, strictly parsed (E.164, digits only), or null when it is not one we may call.
 export const callableNumber = (shown: string) => {
-  const n = "+" + shown.replace(/\D/g, "");
-  return /^\+[1-9]\d{7,14}$/.test(n) && !PREMIUM.some((r) => r.test(n));
+  const n = phoneNumber(shown);
+  return n && !PREMIUM.some((r) => r.test(n)) ? n : null;
 };
 const placedCalls: { from: string; at: number }[] = [];
 const CALLS_PER_PERSON_HOUR = 3;
@@ -538,14 +539,15 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     if (b !== "call") return void (await c.send(c.from, t.cancelled)), true;
     const d = c.deals.find((x) => x.id === p.deal);
     if (!d || !c.call || d.otherPhone !== p.to) return void (await c.send(c.from, t.expired)), true;
-    if (!callableNumber(p.to)) return void (await c.send(c.from, t.blockedNumber)), true;
+    const to = callableNumber(p.to); // only ever the parsed E.164 number goes on to the phone line
+    if (!to) return void (await c.send(c.from, t.blockedNumber)), true;
     if (!callAllowed(c.from)) return void (await c.send(c.from, t.tooManyCalls)), true;
     const brief = callBrief(d, c.lang);
     await c.send(c.from, t.calling(d.other ?? d.what));
     c.setDeal(d.id, { status: c.lang === "Hungarian" ? "hívás jóváhagyva" : "call approved" });
     let result: string;
     try {
-      result = await c.call({ to: p.to, customer: p.customer, job: brief.job, asks: brief.asks }, (text) => void c.send(c.from, text));
+      result = await c.call({ to, customer: p.customer, job: brief.job, asks: brief.asks }, (text) => void c.send(c.from, text));
     } catch (e) {
       await c.send(c.from, t.callFailed(e instanceof Error ? e.message : "unknown error"));
       return true;
