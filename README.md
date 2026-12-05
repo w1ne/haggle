@@ -36,8 +36,6 @@ Where it goes: telecom first. Then energy, insurance and bank fees. Then other l
 
 What Haggle is not: a bill app for everyone, a medical-bill service, a US product, or a generic email assistant.
 
-Open points: the country and the language community are not chosen. The voice agent now opens in Hungarian for +36 numbers. Durability is the weakest point, because free general assistants and providers that flatten their prices can both reduce what there is to win.
-
 ### Competitive research
 
 | Benchmark | What to study | Our proposed advantage |
