@@ -105,6 +105,8 @@ const T = {
     noPhoneLine: "Calls are not available on this channel. Write to them instead.",
     translation: "English translation, for you only (not sent):",
     approveAbove: "Approve the message above?",
+    blockedNumber: "I can't call that number: premium-rate and special numbers are blocked. Send the company's normal customer service number.",
+    tooManyCalls: "That's the limit of calls for now. Try again in an hour, or let me write to them instead.",
   },
   Hungarian: {
     dealsBody: "A szerződéseid. Válassz egyet, és megmutatom, mit tehetünk vele.",
@@ -157,6 +159,8 @@ const T = {
     noPhoneLine: "Ezen a csatornán nem tudok hívást indítani. Írjunk nekik inkább.",
     translation: "Fordítás, csak neked (nem küldöm el):",
     approveAbove: "Jóváhagyod a fenti üzenetet?",
+    blockedNumber: "Ezt a számot nem hívhatom: az emelt díjas és különleges számok tiltva vannak. Küldd el a cég rendes ügyfélszolgálati számát.",
+    tooManyCalls: "Most elértük a hívások korlátját. Próbáld újra egy óra múlva, vagy írjunk nekik inkább.",
   },
 };
 export const text = (l: Lang) => T[l];
@@ -403,6 +407,24 @@ export function phoneNumber(s: string) {
   return null;
 }
 
+// Numbers Pariti will not ring, whatever was approved: Hungarian premium and special ranges (06 81/90/91),
+// short codes, and international premium-rate ranges that toll fraud uses. Calls also have limits.
+const PREMIUM = [/^\+3681/, /^\+3690/, /^\+3691/, /^\+44(9|87|70)/, /^\+1900/, /^\+1976/, /^\+882/, /^\+883/, /^\+881/, /^\+979/, /^\+808/];
+export const callableNumber = (shown: string) => {
+  const n = "+" + shown.replace(/\D/g, "");
+  return /^\+[1-9]\d{7,14}$/.test(n) && !PREMIUM.some((r) => r.test(n));
+};
+const placedCalls: { from: string; at: number }[] = [];
+const CALLS_PER_PERSON_HOUR = 3;
+const CALLS_TOTAL_HOUR = 20;
+function callAllowed(from: string) {
+  const now = Date.now();
+  while (placedCalls.length && now - placedCalls[0].at > 3600_000) placedCalls.shift();
+  if (placedCalls.filter((p) => p.from === from).length >= CALLS_PER_PERSON_HOUR || placedCalls.length >= CALLS_TOTAL_HOUR) return false;
+  placedCalls.push({ from, at: now });
+  return true;
+}
+
 // Their answer to a question code asked (the number or the name for a call). true: handled.
 export async function answer(body: string, c: TapCtx): Promise<boolean> {
   const w = c.state.awaiting;
@@ -412,6 +434,7 @@ export async function answer(body: string, c: TapCtx): Promise<boolean> {
   if (!d) return void (c.state.awaiting = undefined), false;
   if (w.field === "phone") {
     const n = phoneNumber(body);
+    if (n && !callableNumber(n)) return void (await c.send(c.from, T[c.lang].blockedNumber)), true;
     if (!n) {
       if (/\d{6,}/.test(body.replace(/\D/g, ""))) return void (await c.send(c.from, T[c.lang].badPhone)), true;
       c.state.awaiting = undefined; // they are talking about something else
@@ -515,6 +538,8 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     if (b !== "call") return void (await c.send(c.from, t.cancelled)), true;
     const d = c.deals.find((x) => x.id === p.deal);
     if (!d || !c.call || d.otherPhone !== p.to) return void (await c.send(c.from, t.expired)), true;
+    if (!callableNumber(p.to)) return void (await c.send(c.from, t.blockedNumber)), true;
+    if (!callAllowed(c.from)) return void (await c.send(c.from, t.tooManyCalls)), true;
     const brief = callBrief(d, c.lang);
     await c.send(c.from, t.calling(d.other ?? d.what));
     c.setDeal(d.id, { status: c.lang === "Hungarian" ? "hívás jóváhagyva" : "call approved" });
