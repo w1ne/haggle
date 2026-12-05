@@ -6,10 +6,6 @@
   "secrets": {
     "GEMINI_API_KEY": { "description": "Gemini API key (Google AI Studio)" },
     "VOICE_SECRET": { "description": "Shared secret between site and agent server" },
-    "PROVIDER": { "description": "Voice model provider" },
-    "TWILIO_ACCOUNT_SID": { "description": "Twilio" },
-    "TWILIO_AUTH_TOKEN": { "description": "Twilio" },
-    "TWILIO_FROM": { "description": "Twilio phone number" },
     "META_VERIFY_TOKEN": { "description": "Meta webhook verify token" },
     "META_PHONE_ID": { "description": "Meta WhatsApp phone number id (used only with DEV_WHATSAPP=1)" },
     "META_TOKEN": { "description": "Meta WhatsApp token (used only with DEV_WHATSAPP=1)" },

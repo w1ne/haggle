@@ -123,10 +123,32 @@ async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSess
         await task.cancel()
 
     runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
-    if started:
-        await asyncio.sleep(0.5)  # let the transport attach before the call is answered or dialled
-        await started()
-    await runner
+    try:
+        if started:
+            await asyncio.sleep(0.5)  # let the transport attach before the call is answered or dialled
+            await started()
+        await runner
+    finally:
+        # Whoever hung up: the server saves the call into the person's memory and chat.
+        body = {"from": caller, "name": "call_ended", "args": {"transcript": transcript(context)}, "ref": ref}
+        try:
+            async with http.post(f"{SERVER}/voice/tool", json=body, headers=SECRET):
+                pass
+        except Exception as e:
+            logger.error(f"call_ended: {e}")
+
+
+def transcript(context: LLMContext) -> str:
+    """The call as text lines, from the conversation Pipecat kept (the opening prompt left out)."""
+    lines = []
+    for m in context.get_messages()[1:]:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        c = m.get("content")
+        text = c if isinstance(c, str) else " ".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+        if text.strip():
+            lines.append(f"{'Them' if m['role'] == 'user' else 'Pariti'}: {text.strip()}")
+    return "\n".join(lines)
 
 
 async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict | None = None):

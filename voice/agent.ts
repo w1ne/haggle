@@ -3,7 +3,7 @@
 // Our own code here is the prompt and the tools that are Pariti's own work.
 
 import { mkdirSync } from "node:fs";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { Mastra } from "@mastra/core";
 import { Agent } from "@mastra/core/agent";
 import type { ProcessOutputResultArgs } from "@mastra/core/processors";
@@ -25,7 +25,7 @@ const WEB = env("WEB_URL", "https://pariti.co");
 export type Send = (to: string, body: string) => Promise<unknown>;
 // What the agent may do on the phone. The server supplies it.
 export type Phone = {
-  callCustomer(to: string): Promise<unknown>;
+  callCustomer(to: string): Promise<string>;
   callOtherSide(brief: { to: string; customer: string; job: string; asks: string[] }, report: (text: string) => void): Promise<string>;
 };
 
@@ -61,8 +61,8 @@ export const digits = (from: string) => from.replace(/\D/g, "");
 const threadOf = (from: string) => `chat-${digits(from)}`;
 const where = (from: string) => ({ threadId: threadOf(from), resourceId: digits(from) });
 
-// Per-person data that is not for the model: settings, the document being negotiated, Google email.
-type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; clerk?: string };
+// Per-person data that is not for the model: settings, the document being negotiated, Google email, bills address id.
+type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; clerk?: string; mail?: string };
 async function thread(from: string) {
   return (await memory.getThreadById({ threadId: threadOf(from) })) ?? (await memory.createThread({ ...where(from), title: digits(from) }));
 }
@@ -290,13 +290,12 @@ const readTheirReply = createTool({
 
 const callCustomer = createTool({
   id: "call_customer",
-  description: "Ring the customer's phone now so they can talk it through by voice. Only when they ask for a call.",
+  description: "Call the customer now (on the phone line, or on WhatsApp after they allow it) for a voice call: the onboarding call about what they pay for, or to talk a document through. When they ask for a call or say yes to one.",
   inputSchema: none,
   execute: async (_, c) => {
     const { from, phone } = who(c);
     if (!phone) return "FAILED: phone calls are not available.";
-    await phone.callCustomer("+" + digits(from));
-    return "Their phone is ringing.";
+    return phone.callCustomer("+" + digits(from)).catch((e) => `FAILED: ${e instanceof Error ? e.message : e}`);
   },
 });
 
@@ -323,7 +322,7 @@ const SYSTEM = `You are Pariti, an AI agent that lives in WhatsApp and negotiate
 Many people write to you; each chat is one person and you keep a memory of each. Keep lasting facts about them in your working memory whenever you learn one, without saying so.
 
 You work like a personal agent who keeps coming back, not a one-off checker:
-- Someone new (your working memory about them is empty): greet them in one line, say what you do, and ask what they pay for regularly or are about to sign: rent, phone, internet, electricity, insurance, a quote. Offer a three-minute call to go through it.
+- Someone new (your working memory about them is empty): greet them in one line, say what you do, and offer a three-minute onboarding call to learn what they pay for (phone, internet, energy, insurance, rent, subscriptions): they reply "call me". Or they can just tell you here.
 - Every contract, bill or quote you hear about goes on their list with track_deal, and you keep its status current: found, checking, waiting_for_them, negotiating, agreed (only with the other side's confirming words as evidence), no_deal, dropped.
 - After each step, plan the next one with follow_up: check back a day after a message went to the other side, remind them a month before a renewal, ask how a call went. Then do it when you are woken. A deal that is not agreed, no_deal or dropped always has a follow-up.
 
@@ -332,7 +331,8 @@ You act through your tools. Decide yourself which to use; do not ask permission 
 - A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
 - They want to push back in writing: message_for_other_side.
 - They forward what the other side answered: read_their_reply with that text.
-- They want to talk: tell them to tap the call button at the top of this chat, which reaches you by voice. If that fails, call_customer rings their phone. They want you to phone the other side: call_other_side, once you have the number and their name.
+- They want to talk, or say yes to the onboarding call: call_customer. They can also tap the call button at the top of this chat. They want you to phone the other side: call_other_side, once you have the number and their name.
+- Bills can also reach you by email: each person has their own forwarding address, shown on their dashboard.
 
 Write like a person on WhatsApp: short, in the customer's language, no headings. ${PLAIN} *bold* is the only formatting. Never state an amount that did not come from a tool result. You give information, not legal advice. You never sign, accept or pay anything for them. If a tool fails, say so plainly and say what they can do.`;
 
@@ -358,7 +358,9 @@ const agent = new Agent({
 });
 
 // --- Follow-ups: a workflow run per follow-up that sleeps until it is due, then wakes the agent. ---
-const FollowUp = z.object({ from: z.string(), at: z.number(), why: z.string(), dealId: z.number().optional() });
+// A run with `weekly` is the person's weekly check-in: while they have open deals, one is always planned.
+const FollowUp = z.object({ from: z.string(), at: z.number(), why: z.string(), dealId: z.number().optional(), weekly: z.boolean().optional() });
+const WEEKLY_HOURS = Number(env("WEEKLY_HOURS", "168"));
 let io: { send: Send; phone?: Phone } | undefined; // how a woken agent reaches people; set by start()
 const wake = createStep({
   id: "wake-the-agent",
@@ -366,10 +368,17 @@ const wake = createStep({
   outputSchema: z.object({ done: z.boolean() }),
   execute: async ({ getInitData }) => {
     const f = getInitData() as z.infer<typeof FollowUp>;
-    const d = f.dealId ? (await profile(f.from)).deals?.find((x) => x.id === f.dealId) : undefined;
-    if (Date.now() - ((await meta(f.from)).lastHeard ?? 0) > 23 * 3600_000) console.warn(`follow-up for …${digits(f.from).slice(-4)}: no message from them in 24 hours, WhatsApp may refuse a free message`);
+    const deals = (await profile(f.from)).deals ?? [];
+    const d = f.dealId ? deals.find((x) => x.id === f.dealId) : undefined;
+    const open = deals.filter((x) => !DONE.includes(x.status));
+    if (f.weekly && !open.length) return { done: true }; // nothing open: no check-in, and none planned after it
+    console.log(`${f.weekly ? "weekly check-in" : "follow-up"} for …${digits(f.from).slice(-4)} is due`);
+    if (Date.now() - ((await meta(f.from)).lastHeard ?? 0) > 23 * 3600_000) console.warn(`…${digits(f.from).slice(-4)}: no message from them in 24 hours; WhatsApp needs a template (META_TEMPLATE) if the free message fails`);
     const about = d ? ` for deal #${d.id} (${d.what})` : "";
-    await turn(f.from, `[Your own follow-up is due${about}: ${f.why} Nobody wrote; you are reaching out first. Write to them now, briefly, or use your tools.]`, io!.send, io!.phone);
+    const text = f.weekly
+      ? `[Your weekly check-in is due. Nobody wrote; you are reaching out first. Their open deals: ${open.map((x) => `#${x.id} ${x.what}${x.other ? ` with ${x.other}` : ""} (${x.status})`).join("; ")}. Send one short WhatsApp message: where things stand and the one next step that moves the most money, as a question they can answer with yes or no.]`
+      : `[Your own follow-up is due${about}: ${f.why} Nobody wrote; you are reaching out first. Write to them now, briefly, or use your tools.]`;
+    await turn(f.from, text);
     return { done: true };
   },
 });
@@ -394,17 +403,20 @@ async function cancel(runId: string) {
   await (await flow().createRun({ runId })).cancel().catch(() => {});
 }
 // Start a follow-up run. A deal has one planned follow-up at a time: a new one replaces the old.
-export async function schedule(from: string, hours: number, why: string, dealId?: number) {
+export async function schedule(from: string, hours: number, why: string, dealId?: number, weekly?: boolean) {
   if (dealId) for (const p of await pending(from)) if (p.dealId === dealId) await cancel(p.runId);
   const at = Date.now() + Math.min(Math.max(hours || 24, 0.02), 24 * 400) * 3600_000;
   const run = await flow().createRun({ resourceId: digits(from) });
-  await run.startAsync({ inputData: { from, at, why, dealId } });
+  await run.startAsync({ inputData: { from, at, why, dealId, ...(weekly && { weekly }) } });
   return `I will come back to this on ${new Date(at).toISOString().slice(0, 16)} UTC.`;
 }
+// Every open deal has a follow-up, and a person with open deals has a weekly check-in.
 export async function closeLoop(from: string) {
-  const planned = new Set((await pending(from)).map((p) => p.dealId));
-  for (const d of (await profile(from)).deals ?? [])
-    if (!DONE.includes(d.status) && !planned.has(d.id)) await schedule(from, 48, `See where deal #${d.id} (${d.what}) stands and take the next step.`, d.id);
+  const next = await pending(from);
+  const planned = new Set(next.map((p) => p.dealId));
+  const open = ((await profile(from)).deals ?? []).filter((d) => !DONE.includes(d.status));
+  for (const d of open) if (!planned.has(d.id)) await schedule(from, 48, `See where deal #${d.id} (${d.what}) stands and take the next step.`, d.id);
+  if (open.length && !next.some((p) => p.weekly)) await schedule(from, WEEKLY_HOURS, "Weekly check-in", undefined, true);
 }
 
 // Runs follow-ups through `send`, and picks up runs that were sleeping when the process stopped.
@@ -417,7 +429,7 @@ export async function start(send: Send, phone?: Phone) {
 // --- One turn of the agent for one person: what they wrote, or a follow-up that fell due. ---
 const queue = new Map<string, Promise<unknown>>();
 export const busy = (from: string) => queue.has(digits(from));
-export function turn(from: string, text: string, send: Send, phone?: Phone) {
+export function turn(from: string, text: string, send = io!.send, phone = io?.phone) {
   const k = digits(from);
   const run = (queue.get(k) ?? Promise.resolve()).catch(() => {}).then(() => think(from, text, send, phone));
   queue.set(k, run);
@@ -447,20 +459,25 @@ export async function account(from: string) {
   return {
     settings: m.settings ?? {},
     google: await googleEmail(from).catch(() => null),
+    email: `${env("MAIL_USER", "bills")}+${await mailId(from)}@${env("MAIL_DOMAIN", "pariti.co")}`,
     memory: [...(p.name ? [`Name: ${p.name}`] : []), ...(p.facts ?? [])],
     deals: (p.deals ?? []).map((d) => {
       const f = next.find((x) => x.dealId === d.id);
       return { ...d, next: f?.why, at: f?.at };
     }),
+    checkIn: next.find((x) => x.weekly)?.at ?? null,
     chat: messages
       .map((x) => ({ who: x.role === "user" ? "you" : "pariti", text: (x.content?.parts ?? []).filter((q: any) => q.type === "text").map((q: any) => q.text).join("\n").trim() }))
-      .filter((x) => x.text && (x.who === "pariti" || !x.text.startsWith("[Your own follow-up"))),
+      // Notes the server writes for the agent (follow-ups, check-ins, a call, an email) are not shown as the person's words.
+      .filter((x) => x.text && (x.who === "pariti" || !/^\[(Your own|Your weekly|The voice call|An email)/.test(x.text))),
     document: m.doc ? `${m.doc.extraction.title} from ${m.doc.extraction.vendor.name}` : null,
   };
 }
-export async function changeAccount(from: string, a: { settings?: Settings; forget?: number; erase?: boolean }) {
+export async function changeAccount(from: string, a: { settings?: Settings; forget?: number; forgetDeal?: number; erase?: boolean }) {
   if (a.erase) {
     await unlinkPhone(from);
+    const mail = (await meta(from)).mail;
+    if (mail) await memory.deleteThread(mailThread(mail)).catch(() => {});
     for (const p of await pending(from)) await cancel(p.runId);
     await saveProfile(from, {});
     await memory.deleteThread(threadOf(from));
@@ -476,6 +493,11 @@ export async function changeAccount(from: string, a: { settings?: Settings; forg
     if (i < 0) p.name = undefined;
     else p.facts = (p.facts ?? []).filter((_, j) => j !== i);
     await saveProfile(from, p);
+  }
+  if (typeof a.forgetDeal === "number") {
+    const p = await profile(from);
+    await saveProfile(from, { ...p, deals: (p.deals ?? []).filter((d) => d.id !== a.forgetDeal) });
+    for (const f of await pending(from)) if (f.dealId === a.forgetDeal) await cancel(f.runId);
   }
 }
 // Start a new conversation; memory, deals and follow-ups stay.
@@ -549,12 +571,29 @@ export async function voiceContext(from: string) {
     }),
   ].join("\n");
 }
-// After a call, the chat agent should know what was said.
-export async function rememberCall(from: string, summary: string) {
-  await thread(from);
-  const at = Date.now();
-  const note = (role: "user" | "assistant", text: string, i: number) => ({ id: randomUUID(), role, createdAt: new Date(at + i), ...where(from), content: { format: 2 as const, parts: [{ type: "text" as const, text }] } });
-  await memory.saveMessages({ messages: [note("user", `[Note: the customer just spoke with you on a voice call. Summary: ${summary}]`, 0), note("assistant", "Understood, I have the call in mind.", 1)] });
+// A voice call with the customer ended: the transcript goes into their chat thread as a turn of the chat agent,
+// which saves what it learned (working memory, track_deal) and writes them the next step. The chat goes on from there.
+export async function callEnded(from: string, transcript: string, summary?: string) {
+  if (!transcript.trim() && !summary) return;
+  console.log(`call ended for …${digits(from).slice(-4)}: ${transcript.length} chars of transcript`);
+  await turn(
+    from,
+    `[The voice call with them just ended.${summary ? ` Your summary: ${summary}` : ""}\nTranscript:\n${transcript.slice(-20000)}]\nMake sure every contract or bill they mentioned is saved with track_deal (update the ones already there, do not add duplicates) and that their name and lasting facts are in your working memory. Then send one short WhatsApp message: what you noted and the next step.`,
+  );
+}
+
+// --- Bills by email: each person gets bills+<id>@pariti.co. The id is random; a thread "mail-<id>" maps it back. ---
+const mailThread = (id: string) => `mail-${id.toLowerCase()}`;
+export async function mailId(from: string) {
+  const m = await meta(from);
+  if (m.mail) return m.mail;
+  const id = Array.from({ length: 8 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("").toLowerCase();
+  await memory.createThread({ threadId: mailThread(id), resourceId: mailThread(id), title: mailThread(id), metadata: { phone: digits(from) } });
+  await setMeta(from, { mail: id });
+  return id;
+}
+export async function mailOwner(id: string) {
+  return ((await memory.getThreadById({ threadId: mailThread(id) }))?.metadata?.phone as string | undefined) || null;
 }
 
 // --- The voice agent (voice/agent/bot.py) gets the same tools as JSON schemas, and hands each call back here. ---
