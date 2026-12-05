@@ -1,0 +1,31 @@
+name: Agent images
+# Builds the chat server and the voice agent. The server pulls new images by itself (voice/update.sh).
+on:
+  push:
+    branches: [main]
+    paths: ["voice/**", "web/lib/**", ".github/workflows/agent.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: voice/Dockerfile
+          push: true
+          tags: ghcr.io/w1ne/haggle-server:latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: voice/agent
+          push: true
+          tags: ghcr.io/w1ne/haggle-agent:latest

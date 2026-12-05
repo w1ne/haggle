@@ -89,7 +89,8 @@ Agent, on a server with a public address:
 ```
 cd voice
 cp .env.example .env         # Meta, Gemini and Twilio settings, PUBLIC_URL, VOICE_SECRET
-docker compose up -d --build
+docker compose up -d                    # images built from main by GitHub Actions
+docker compose --profile caddy up -d    # also serve HTTPS with Caddy: set PUBLIC_HOST, needs free ports 80/443
 ```
 
 Point the Meta app's webhook at `PUBLIC_URL/meta` and subscribe to `messages` and `calls`. Set the website's `VOICE_URL` secret to `PUBLIC_URL`.
@@ -101,7 +102,7 @@ cd voice && npm install && npm start
 cd voice/agent && uv run --env-file ../.env bot.py
 ```
 
-The website deploys from `main` with GitHub Actions. To update the agent: `git pull && cd voice && docker compose up -d --build`.
+Deploys need no access to the server. A push to `main` deploys the website and builds the agent images (`.github/workflows/agent.yml`). On the server a timer runs `voice/update.sh` every two minutes, which pulls new images and restarts what changed.
 
 ## What is real, what is not yet
 

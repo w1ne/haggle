@@ -1,8 +1,11 @@
-# The always-on agent: chat server and voice agent. Run on a server with a public address:
-#   docker compose up -d --build
+# The always-on agent: chat server and voice agent, on a server with a public address.
+#   docker compose up -d                    # images built by GitHub Actions from main
+#   docker compose up -d --build            # or build here
+#   docker compose --profile caddy up -d    # also serve HTTPS (needs PUBLIC_HOST in .env and free ports 80/443)
 # Host networking: the voice agent sends call audio over UDP straight to WhatsApp.
 services:
   server:
+    image: ghcr.io/w1ne/haggle-server:latest
     build: { context: .., dockerfile: voice/Dockerfile }
     env_file: .env
     network_mode: host
@@ -10,10 +13,19 @@ services:
     mem_limit: 1g
     volumes: [chats:/app/voice/.data]
   agent:
+    image: ghcr.io/w1ne/haggle-agent:latest
     build: ./agent
     env_file: .env
     network_mode: host
     restart: unless-stopped
     mem_limit: 2g
+  caddy:
+    profiles: [caddy]
+    image: caddy:2
+    command: caddy reverse-proxy --from ${PUBLIC_HOST:-localhost} --to 127.0.0.1:8787
+    network_mode: host
+    restart: unless-stopped
+    volumes: [caddy:/data]
 volumes:
   chats:
+  caddy:
