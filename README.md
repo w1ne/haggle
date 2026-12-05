@@ -110,7 +110,7 @@ There are four ways in, and one agent behind them.
   - A tool loop on Gemini Flash. Tools: `check_document`, `message_for_other_side`, `read_their_reply`, `remember`, `call_customer`, `call_other_side`.
   - `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
   - One conversation and one memory for each phone number, kept in a file on a Docker volume.
-  - `voice/google.ts`: Gmail, Drive and Calendar over plain REST, connected per person from the settings page (`/google/start`, `/google/callback`). Tools: `search_email`, `read_email`, `check_email_attachment`, `draft_email_reply` (a draft, never sent), `search_drive`, `check_drive_file`, `upcoming_events`, `add_calendar_event`. The Google app is in testing mode, so only test users added in the Google Cloud console can connect.
+  - `voice/google.ts`: Gmail, Drive and Calendar through Composio (free tier, plain REST, no Google app of our own), connected per person from the settings page (`/google/start`, `/google/callback`). Composio keeps one connection per toolkit, so the sign-in chains three Composio pages (Gmail, then Drive, then Calendar). Tools: `search_email`, `read_email`, `check_email_attachment`, `draft_email_reply` (a draft, never sent), `search_drive`, `check_drive_file`, `upcoming_events`, `add_calendar_event`. Set `COMPOSIO_API_KEY`.
 - `voice/agent/bot.py`: the voice agent, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
   - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.

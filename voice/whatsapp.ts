@@ -26,7 +26,7 @@ type Chat = {
   busy?: boolean;
   memory?: string[]; // lasting facts about this person, kept across chats and calls
   settings?: Settings;
-  google?: { email: string; refresh: string }; // their Google account, connected on the settings page
+  google?: G.Conn & { email: string }; // their Google account (through Composio), connected on the settings page
   deals?: Deal[]; // the contracts, bills and quotes this person has, and where each stands
   later?: { at: number; why: string }[]; // follow-ups not tied to one deal
   lastHeard?: number; // when they last wrote (WhatsApp allows free messages for 24 hours after)
@@ -87,29 +87,36 @@ export function linkOwner(t: string) {
   if (!n || !exp || exp < Date.now() / 1000 || !sig || sign(n, exp) !== sig) return null;
   return n;
 }
-// Google sign-in: the state that travels through Google's consent page, signed like a settings link.
-export function googleStartUrl(t: string) {
+// Google sign-in goes through Composio: one sign-in page per toolkit (Gmail, Drive, Calendar), one after the other.
+// The state travels through Composio's callback, signed like a settings link.
+export async function googleStartUrl(t: string) {
   const n = linkOwner(t);
   if (!n || !G.googleOn()) return null;
+  const user = n.replace(/\D/g, "");
   const exp = Math.floor(Date.now() / 1000) + 600;
-  return G.consentUrl(`g.${n}.${exp}.${sign("g" + n, exp)}`);
+  return G.connectLink(user, G.TOOLKITS[0], `g.${n}.${exp}.${sign("g" + n, exp)}`);
 }
-// Back from Google: check the state, keep the refresh token, and give back a fresh settings link.
-export async function googleFinish(state: string, code: string) {
+// Back from Composio: check the state. If a toolkit is still missing, send them to its sign-in page;
+// when all three are connected, keep them and give back a fresh settings link.
+export async function googleFinish(state: string, status = "") {
   const [g, n, e, sig] = String(state).split(".");
   const exp = Number(e);
   if (g !== "g" || !n || !exp || exp < Date.now() / 1000 || !sig || sign("g" + n, exp) !== sig) throw new Error("This sign-in link is not valid or has expired.");
+  if (status && status !== "success") throw new Error("Google did not connect.");
+  const conn = await G.connections(n.replace(/\D/g, ""));
+  const next = G.missing(conn);
+  if (next) return G.connectLink(conn.user, next, state);
   const k = key(n);
   const c: Chat = chats.get(k) ?? { history: [] };
   chats.set(k, c);
-  c.google = await G.exchangeCode(code);
+  c.google = { ...conn, email: await G.emailOf(conn) };
   save();
   return `${settingsLink(n)}&google=connected`;
 }
 export async function disconnectGoogle(from: string) {
   const c = chats.get(key(from));
   if (!c?.google) return;
-  await G.revoke(c.google.refresh);
+  await G.revoke(c.google);
   c.google = undefined;
   save();
 }
@@ -122,7 +129,7 @@ export function account(from: string) {
   const c = chats.get(key(from));
   return {
     settings: c?.settings ?? {},
-    google: c?.google?.email ?? null,
+    google: c?.google?.user ? c.google.email : null,
     memory: c?.memory ?? [],
     deals: c?.deals ?? [],
     chat: (c?.history ?? [])
@@ -279,8 +286,8 @@ const GOOGLE_CHAT = [
 ];
 async function googleAct(c: Chat | undefined, name: string, a: any): Promise<string | undefined> {
   if (![...GOOGLE, ...GOOGLE_CHAT].some((t) => t.name === name)) return undefined;
-  if (!c?.google) return G.NOT_CONNECTED;
-  const r = c.google.refresh;
+  if (!c?.google?.user) return G.NOT_CONNECTED;
+  const r = c.google;
   const json = (x: unknown) => JSON.stringify(x);
   if (name === "search_email") return json(await G.searchEmail(r, String(a.query ?? "")));
   if (name === "read_email") return json(await G.readEmail(r, String(a.id)));
@@ -690,8 +697,8 @@ async function act(c: Chat, name: string, input: any, from: string, send: Send, 
   }
   // A file from their Gmail or Drive goes the same way as one they sent in the chat.
   if (name === "check_email_attachment" || name === "check_drive_file") {
-    if (!c.google) return G.NOT_CONNECTED;
-    const f = name === "check_drive_file" ? await G.driveFile(c.google.refresh, String(input.id)) : await G.emailAttachment(c.google.refresh, String(input.id), String(input.attachment));
+    if (!c.google?.user) return G.NOT_CONNECTED;
+    const f = name === "check_drive_file" ? await G.driveFile(c.google, String(input.id)) : await G.emailAttachment(c.google, String(input.id), String(input.attachment));
     if (f.type !== "application/pdf" && !f.type.startsWith("image/")) return `FAILED: that is a ${f.type} file; only PDFs and images can be checked.`;
     c.files = [{ data: f.data, type: f.type }];
     c.pasted = undefined;

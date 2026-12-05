@@ -452,18 +452,17 @@ const server = createServer(async (req, res) => {
       return;
     }
     // The voice agent asks what to say to this caller, and hands back every tool call.
-    // Google sign-in. The browser comes here directly, so these two need no secret; the signed token and state are the proof.
+    // Google sign-in (Composio). The browser comes here directly, so these two need no secret; the signed token and state are the proof.
     if (url.pathname === "/google/start") {
-      const to = googleStartUrl(url.searchParams.get("t") ?? "");
+      const to = await googleStartUrl(url.searchParams.get("t") ?? "").catch(() => null);
       if (!to) return json(res, 403, { error: "This link has expired, or Google is not set up. Send “settings” to Pariti on WhatsApp for a new one." });
       res.writeHead(302, { location: to }).end();
       return;
     }
     if (url.pathname === "/google/callback") {
-      const code = url.searchParams.get("code");
-      if (!code) return json(res, 400, { error: "Google did not connect." });
       try {
-        res.writeHead(302, { location: await googleFinish(url.searchParams.get("state") ?? "", code) }).end();
+        // Composio adds ?status=success (or failed) and the connected account id to our callback.
+        res.writeHead(302, { location: await googleFinish(url.searchParams.get("state") ?? "", url.searchParams.get("status") ?? "") }).end();
       } catch (e) {
         json(res, 400, { error: e instanceof Error ? e.message : "Google did not connect." });
       }
