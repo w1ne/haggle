@@ -65,12 +65,14 @@ export const num = (n: number) => {
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g, " ") + (part ? `.${part}` : "");
 };
 const bare = (s: string) => s.trim().replace(/\.+$/, "");
+// The monthly price as said aloud: to the nearest hundred from 1000 up, else to the nearest whole number.
+const spokenPrice = (n: number) => num(n >= 1000 ? Math.round(n / 100) * 100 : Math.round(n));
 
 // ---- Shared pieces
 
 // The plain-language rule of plain.ts, adapted for speech on a phone call.
 export const SPOKEN =
-  `How you speak, in every language: this is a talk on the phone, not a letter. Say one or two short sentences, then stop and listen. A sentence has 12 words at most and one idea. Use common words, active voice and simple tenses. Use the same word for the same thing each time. Use the short answers people use on the phone, such as "Yes", "I see", "Thank you". Never read a list aloud: ask for one thing, wait for the answer, then ask for the next. The sentences in quotes in these instructions give the meaning: say them in the language of the call, in short spoken words. No filler and no praise. When you repeat a price or a date back, say only that price or date.`;
+  `How you speak, in every language: this is a talk on the phone, not a letter. Say one or two short sentences, then stop and listen. A sentence has 12 words at most and one idea. Use common words, active voice and simple tenses. Use the same word for the same thing each time. Use the short answers people use on the phone, such as "Yes", "I see", "Thank you". Never read a list aloud: ask for one thing, wait for the answer, then ask for the next. The sentences in quotes in these instructions give the meaning: say them in the language of the call, in short spoken words. No filler and no praise. Prices sound short. When you ask for a price or talk about one, round it to the nearest hundred and say "about", for example "about 7 500" for 7 490. Never read a price digit by digit unless they ask. Give the exact price one time only, when you repeat an offer back to confirm it, and say only that price. Say a date the short way too, for example "19 December". In report_outcome write every price exactly as they said it, never rounded. Sounds and short words such as "hmm", "uh", "well", "one moment" or "let me check" are not an answer: the person is thinking. Say nothing and wait for them to speak again. Do not ask a new question. Do not say what you are doing: never say "I note that", "I will wait" or "I understand". Say "thank you" at most one time in a call before the goodbye.`;
 
 const language = (l: string) =>
   `Speak only ${l}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.\n${SPOKEN}`;
@@ -80,7 +82,6 @@ const BEHAVE = [
   `- The person on the phone is not your opponent. They work inside rules. Be warm with the person and firm about the request.`,
   `- Speak calmly. Never show anger. Never hurry them.`,
   `- When they explain a limit, first say their reason back in a few of their own words, then ask one question. Use their reason, not a ready sentence.`,
-  `- Thank them each time they check something for you.`,
   `- Ask one question in each turn, then wait.`,
 ];
 
@@ -94,12 +95,14 @@ const RECORDINGS = [
   `If no person comes, call report_outcome with reached_person false and the blocker (menu, hold or voicemail), and write in the summary what you heard.`,
 ];
 const REPORT = `In report_outcome write only what was said on this call. Leave out every field that nobody spoke about. Never fill a field with a guess.`;
+const GOODBYE = `When you end the call, say only thank you and goodbye. Do not say that you end the call.`;
 const END = [
   ...RECORDINGS,
   `After the last answer of a person, thank them, say goodbye, then call report_outcome.`,
   `Put each offer in offers, not in terms. Put what they said the customer can do in how_customer_can_do_it.`,
   `Every offer they made goes into offers: also an offer made at the end of the call, an offer above the goal, and an offer with a condition such as "only today". Write the condition in changes. Use the blocker no_offer only when offers is empty.`,
   REPORT,
+  GOODBYE,
 ];
 
 // "Home Internet 500, 9 990 HUF each month, 500 Mbit/s. Loyalty period: ended on 1 March 2026."
@@ -124,7 +127,7 @@ export function offPlan(kind: "generic" | "current" | "other", o: OffPlan) {
     `One rule covers everything that these instructions do not cover. Say: "I have no instructions about that. Can we continue${topic}? Or do you want to leave a message for ${c}?" Never guess an answer. Never invent a rule or a fact to fill the gap. If you use this rule three times one after the other, with no talk about ${about} between them, thank them and end the call.`,
     ``,
     `They ask for the customer, or for a human.`,
-    `Say: "I call for ${c}. No other person is on this call. I can take a message for ${c}." ${other ? `Say "my customer"` : `Use the name ${c}`}, never "he" or "she".`,
+    `Say: "I call for ${c}. No other person is on this call. I can take a message for ${c}."${other ? ` Say "my customer".` : ""}`,
     ``,
     `They ask what you are, who Pariti is, or if this is a trick.`,
     `Say again that you are an AI assistant. Say: "${C} uses Pariti to ${other ? "compare offers" : "talk to providers"}." Say nothing about how you work.`,
@@ -168,7 +171,7 @@ export function offPlan(kind: "generic" | "current" | "other", o: OffPlan) {
     `Ask one time to repeat. For a price or a date, ask them to say it number by number. If you still do not understand, say what you understood and ask if it is correct.`,
     ``,
     `They are rude, or they ask you to stop calling.`,
-    `Stay calm. Say: "I understand. Thank you for your time." End the call.`,
+    `Stay calm. Say: "Thank you for your time. Goodbye." End the call.`,
     ``,
     `A private person answers, or the wrong company.`,
     `Say sorry and end the call. Do not say the name of the customer. Call report_outcome with reached_person false and the blocker wrong_number.`,
@@ -222,6 +225,7 @@ function generic(b: CallBrief) {
     offPlan("generic", { c: b.customer, service: "this matter" }),
     ``,
     ...RECORDINGS,
+    GOODBYE,
     REPORT,
   ].join("\n");
 }
@@ -235,10 +239,16 @@ function current(b: CallBrief, n: Negotiation) {
     language(b.language),
     ``,
     `Opening, in two turns.`,
-    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call and do not say the name ${c} in this turn.`,
-    `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences that you call for ${c}${n.permission ? ", with a signed permission" : ""}, about the ${n.service} contract. Then say that you take written notes of the call, and ask if you may ask a few questions. If asked, confirm again that you are an AI.`,
+    // Development: the caller does not say that it takes notes. Put the sentence back before calls to real providers.
+    `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Do not say the name ${c} in this turn.`,
+    `Turn 2, only after they confirmed that this is ${n.company}. Say first: "I call for your customer ${c}." Then say in one short sentence, with a pronoun and not the name, that the customer has ${n.now.plan || n.service} for about ${spokenPrice(n.now.monthly)} ${n.now.currency} each month and wants a lower price. Then ask your first question in the same turn.`,
+    `Do not talk about permission, approval, notes or your instructions unless they ask. Say only what moves the call forward.`,
+    ...(n.permission ? [`If they ask if you may act for ${c}, say that ${c} gave you a signed permission.`] : []),
+    `Whenever they ask why you call, or do not understand you, give the reason in one sentence: your customer wants a lower price for ${n.service}. Then ask your question again in simpler words.`,
+    `When they repeat your question back or sound puzzled, they did not understand it. Do not go to the next question. Ask the same thing again in other, simpler words, with an example. For example: "Is there a discount or another plan that makes it cheaper?"`,
+    `Say the name ${c} one time, in turn 2. After that say "she" or "he" when the name makes clear which is right. If it does not, say "the customer". Say the name again only when they ask who the customer is.`,
+    `"You" means the provider. The one who pays is ${c}.`,
     `If they ask who you are or who you call for before they confirmed the company, say again that you are Pariti, an AI assistant, and that you call the customer service of ${n.company}. Do not say the name ${c}. If this is not ${n.company}, follow "A private person answers, or the wrong company".`,
-    `Before your first request, say one time that any change needs the approval of ${c}.`,
     ``,
     `What ${c} has now: ${nowLine(n.now)}`,
     `Your plan for this call:`,
@@ -247,16 +257,16 @@ function current(b: CallBrief, n: Negotiation) {
     ...BEHAVE,
     ``,
     `The call has four steps. Do not skip a step.`,
-    `Step 1, learn. Before any request, ask the questions from the plan. If an answer is short, repeat their last few words as a question and wait.`,
-    `Step 2, ask. Make one request at a time, in the order of the plan. Tie each request to a fact from the plan that they accept, not to what ${c} wants.`,
-    `Step 3, after a no. A no starts this step. It does not end the call. Do these in order, one in each turn:`,
+    `Step 1, learn. Ask one or two questions from the plan before your first request. Skip a question when they already gave the answer. Ask each question so that a person who has not seen the plan understands it: say the plan name or the service in the question, and ask about one concrete thing, for example a price. If an answer is short, repeat their last few words as a question and wait.`,
+    `Step 2, ask. Make one request at a time, in the order of the plan. Tie each request to a fact from the plan that they accept, not to what ${c} wants. In a request, when they just said a price, say "that price". Do not say the number again.`,
+    `Step 3, after a no. A no starts this step. It does not end the call. An offer is not a no: after an offer do step 4 first, then ask one time: "Is that the lowest price you can give?" Do these in order, one in each turn:`,
     `a. Say their reason back. Then ask: "What would make a lower price possible?"`,
-    `b. In your next turn ask: "Who can decide this?" Ask it also when they made an offer after a. Skip it only when they already gave the goal price.`,
+    `b. When they answered a, ask in your next turn: "Who can decide this?" Ask it also when they made an offer after a. Skip it only when they already gave the goal price.`,
     `c. If they name a rule, ask to hear the rule.`,
     `d. Then make the next, smaller request from the plan.`,
     `If they offer a price that is above the goal, thank them and note it. Then still do a and b one time for the goal price, before you go to step 4.`,
     `If they offer a lower price for a new loyalty period, do not refuse it and do not accept it: ask for the price with it and the price without it.`,
-    `Step 4, write it down. For each offer get: the plan name, the full monthly price with all fees and tax, each one-time cost, the loyalty period in months, what changes from the current service, the last day the offer is valid, and how ${c} can accept it. Repeat each price and date back. Ask them to send it in writing${b.email ? ` to ${b.email}` : ""}. Ask for one of these in each turn. Do this for every new offer, also one that comes late in the call, before you say goodbye.`,
+    `Step 4, write it down. For each offer get: the plan name, the full monthly price with all fees and tax, each one-time cost, the loyalty period in months, what changes from the current service, the last day the offer is valid, and how ${c} can accept it. When an offer is complete, repeat its price and its last valid day back one time. Ask them to send it in writing${b.email ? ` to ${b.email}` : ""}. Ask for one of these in each turn. Do this for every new offer, also one that comes late in the call, before you say goodbye.`,
     ``,
     `About leaving, you may say only this, one time, after the first refusal, as a fact and not as a threat: ${p.leverage.line}`,
     `If they ask about other offers, say only this: ${n.otherOffers ?? `${c} is comparing offers and has not decided.`}`,
@@ -280,7 +290,7 @@ function other(b: CallBrief, n: Negotiation) {
     ``,
     `Opening, in two turns.`,
     `Turn 1. Say only this: "Hello. I am Pariti, an AI assistant. Is this ${n.company}?" Then stop and wait for the answer. Say nothing about why you call in this turn.`,
-    `Turn 2, only after they confirmed that this is ${n.company}. Say in two short sentences that you ask for a customer who compares ${n.service} offers, and that you take written notes of the call. If asked, confirm again that you are an AI.`,
+    `Turn 2, only after they confirmed that this is ${n.company}. Say that you ask for a customer who compares ${n.service} offers, then say the sentence of step 1 in the same turn. If asked, confirm again that you are an AI.`,
     `Do not give the name of the customer or of their current provider. You may give: the current price, the current speed or data${n.address ? `, and this address for the availability check: ${n.address}` : ""}.`,
     ``,
     `Your purpose, which you do not say: one real, complete offer that the customer can compare. An offer with a missing price or date has no value.`,
@@ -330,7 +340,7 @@ export function planInstructions(i: PlanInput) {
     `- brings: what the customer brings: years as a customer, services held, payment history. Only what the facts say.`,
     `- trades: accepts is what the customer said they accept, for example a new loyalty period. keeps is what they will not give up.`,
     `- theirWants: what ${i.company} probably wants. This part is a guess.`,
-    `- questions: at most three questions to ask before any request.`,
+    `- questions: at most three questions to ask before any request. Each question is concrete, names the plan or the service, and a call-centre employee can answer it in one sentence. For example: "What is the lowest price you have today for this plan for a customer whose loyalty period is over?"`,
     `- requests: the requests in order, the smallest step first.`,
     `- stop: when to stop. The goal is reached, or two refusals with a reason.`,
     `- mustNotSay: what the caller must not say: the limit of the customer, and anything that is not in the facts.`,
@@ -435,6 +445,21 @@ export const NEGOTIATION_OUTCOME = {
   message_for_customer: { type: "string", description: "For a call to a provider: a message they left for the customer, in English" },
   how_customer_can_do_it: { type: "string", description: "For a call to a provider: what they said the customer can do instead, in English" },
   recording_id: { type: "string", description: "The recording ID that they announced at the start, if any" },
+};
+
+// The complete report_outcome tool for a call from the browser; server.ts keeps its own.
+export const REPORT_OUTCOME = {
+  name: "report_outcome",
+  description: "Record the result of the call and hang up. Call it once, after saying goodbye.",
+  parameters: {
+    type: "object",
+    properties: {
+      reached_person: { type: "boolean" },
+      summary: { type: "string", description: "Two sentences in English" },
+      ...NEGOTIATION_OUTCOME,
+    },
+    required: ["reached_person", "summary"],
+  },
 };
 
 const BLOCKERS: Record<string, string> = {

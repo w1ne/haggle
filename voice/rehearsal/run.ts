@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 import { z } from "zod";
-import { NEGOTIATION_OUTCOME, callInstructions, makePlan, offersText, planText, readOutcome, type CallBrief } from "../negotiator.ts";
+import { NEGOTIATION_OUTCOME, callInstructions, makePlan, offersText, planText, readOutcome, type CallBrief } from "../../web/lib/negotiator.ts";
 import { SCENARIOS, type Expect, type Scenario } from "./scenarios.ts";
 
 const TURN_MS = 40_000;

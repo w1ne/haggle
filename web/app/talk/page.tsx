@@ -1,4 +1,5 @@
 import Talk from "../talk";
+import ProviderCall from "./provider-call";
 
 // Talk to Pariti by voice in the browser (Gemini Live), or have it ring your phone.
 export const metadata = { title: "Talk to Pariti" };
@@ -13,6 +14,9 @@ export default function TalkPage() {
       <a className="btn-quiet" href="/wa">
         Chat on WhatsApp instead
       </a>
+      <h2 className="font-serif text-2xl font-medium">Try a provider call</h2>
+      <p className="text-muted">Drop a contract. Pariti reads it, plans the call, and calls the provider here in the browser. You play the provider.</p>
+      <ProviderCall />
       <Talk />
     </main>
   );

@@ -3,6 +3,6 @@ name = "pariti-voice-agent"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "pipecat-ai[google,sip,webrtc]>=1.17,<2",
+    "pipecat-ai[daily,google,sip,webrtc]>=1.17,<2",
     "aiohttp",
 ]
