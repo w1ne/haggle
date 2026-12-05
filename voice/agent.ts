@@ -3,7 +3,7 @@
 // Our own code here is the prompt and the tools that are Pariti's own work.
 
 import { mkdirSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { Mastra } from "@mastra/core";
 import { Agent } from "@mastra/core/agent";
 import type { ProcessOutputResultArgs } from "@mastra/core/processors";
@@ -62,7 +62,7 @@ const threadOf = (from: string) => `chat-${digits(from)}`;
 const where = (from: string) => ({ threadId: threadOf(from), resourceId: digits(from) });
 
 // Per-person data that is not for the model: settings, the document being negotiated, Google email.
-type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number };
+type Meta = { settings?: Settings; doc?: { extraction: Extraction; audit: Audit; sent?: string; review?: ReplyReview }; google?: string; lastHeard?: number; clerk?: string };
 async function thread(from: string) {
   return (await memory.getThreadById({ threadId: threadOf(from) })) ?? (await memory.createThread({ ...where(from), title: digits(from) }));
 }
@@ -460,6 +460,7 @@ export async function account(from: string) {
 }
 export async function changeAccount(from: string, a: { settings?: Settings; forget?: number; erase?: boolean }) {
   if (a.erase) {
+    await unlinkPhone(from);
     for (const p of await pending(from)) await cancel(p.runId);
     await saveProfile(from, {});
     await memory.deleteThread(threadOf(from));
@@ -479,6 +480,50 @@ export async function changeAccount(from: string, a: { settings?: Settings; forg
 }
 // Start a new conversation; memory, deals and follow-ups stay.
 export const clearChat = (from: string) => memory.deleteThread(threadOf(from));
+
+// --- Website accounts (Clerk sign-in on pariti.co). The link to a phone number is kept in Mastra memory too:
+// one thread per website account ("clerk-<id>", metadata: the phone digits), and one short-lived thread
+// per waiting link code ("code-<CODE>", metadata: the account and when the code expires).
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
+const CODE_MINUTES = 15;
+const accountThread = (clerk: string) => `clerk-${clerk}`;
+const codeThread = (code: string) => `code-${code.toUpperCase()}`;
+async function setAccount(clerk: string, m: { phone?: string; code?: string }) {
+  const id = accountThread(clerk);
+  const t = (await memory.getThreadById({ threadId: id })) ?? (await memory.createThread({ threadId: id, resourceId: id, title: id }));
+  await memory.updateThread({ id, title: t.title, metadata: { ...t.metadata, ...m } });
+}
+// The phone digits linked to a website account, or null.
+export async function phoneOf(clerk: string) {
+  const t = await memory.getThreadById({ threadId: accountThread(clerk) });
+  return (t?.metadata?.phone as string | undefined) || null;
+}
+// A new one-time code for this account. The person sends "link CODE" to Pariti on WhatsApp.
+export async function linkCode(clerk: string) {
+  const old = (await memory.getThreadById({ threadId: accountThread(clerk) }))?.metadata?.code as string | undefined;
+  if (old) await memory.deleteThread(codeThread(old)).catch(() => {});
+  const code = Array.from({ length: 6 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
+  const id = codeThread(code);
+  await memory.createThread({ threadId: id, resourceId: id, title: id, metadata: { clerk, exp: Date.now() + CODE_MINUTES * 60_000 } });
+  await setAccount(clerk, { code });
+  return code;
+}
+// "link CODE" arrived from this phone: link it to the code's account. False if the code is wrong or old.
+export async function useLinkCode(code: string, from: string) {
+  const t = await memory.getThreadById({ threadId: codeThread(code) });
+  if (!t) return false;
+  await memory.deleteThread(t.id); // one use only
+  const { clerk, exp } = t.metadata as { clerk: string; exp: number };
+  if (!clerk || exp < Date.now()) return false;
+  await unlinkPhone(from); // a phone belongs to one website account at a time
+  await setAccount(clerk, { phone: digits(from), code: "" });
+  await setMeta(from, { clerk });
+  return true;
+}
+async function unlinkPhone(from: string) {
+  const clerk = (await meta(from)).clerk;
+  if (clerk && (await phoneOf(clerk)) === digits(from)) await setAccount(clerk, { phone: "" });
+}
 
 export async function memoryOf(from: string) {
   const [p, next] = await Promise.all([profile(from), pending(from)]);

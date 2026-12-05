@@ -11,8 +11,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { PLAIN } from "./plain.ts";
-import { VOICES, account, changeAccount, disconnectGoogle, googleOn, meta, memoryOf, rememberCall, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
-import { googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaMessages, metaSend, metaSigned, signed, whatsapp } from "./whatsapp.ts";
+import { VOICES, account, changeAccount, disconnectGoogle, googleOn, linkCode, meta, memoryOf, phoneOf, rememberCall, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
+import { googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, token, metaCallReplies, metaMessages, metaSend, metaSigned, signed, whatsapp } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -403,6 +403,27 @@ async function readBody(req: IncomingMessage) {
   return JSON.parse(s || "{}");
 }
 
+// What the settings page and the dashboard show for one person.
+async function settingsPage(who: string, googleConnect: string | null) {
+  const a = await account(who);
+  return {
+    number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
+    voices: VOICES,
+    integrations: [
+      { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
+      { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
+      { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
+    ],
+    googleConnect,
+    ...a,
+  };
+}
+// A change from the settings page or the dashboard: voice, language, forget a fact, disconnect Google, delete everything.
+async function change(who: string, body: any) {
+  if (body.disconnectGoogle || body.erase) await disconnectGoogle(who);
+  await changeAccount(who, body);
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
@@ -454,7 +475,7 @@ const server = createServer(async (req, res) => {
     // The voice agent asks what to say to this caller, and hands back every tool call.
     // Google sign-in (Composio). The browser comes here directly, so these two need no secret; the signed token and state are the proof.
     if (url.pathname === "/google/start") {
-      const to = await googleStartUrl(url.searchParams.get("t") ?? "").catch(() => null);
+      const to = await googleStartUrl(url.searchParams.get("t") ?? "", url.searchParams.get("back") ?? "").catch(() => null);
       if (!to) return json(res, 403, { error: "This link has expired, or Google is not set up. Send “settings” to Pariti on WhatsApp for a new one." });
       res.writeHead(302, { location: to }).end();
       return;
@@ -471,31 +492,32 @@ const server = createServer(async (req, res) => {
     // The settings page (web/app/settings), through the website with the shared secret.
     if (url.pathname === "/settings") {
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
-      let body: any = {};
-      if (req.method === "POST") {
-        let raw = "";
-        for await (const chunk of req) raw += chunk;
-        body = JSON.parse(raw || "{}");
-      }
-      const who = linkOwner(body.t ?? url.searchParams.get("t") ?? "");
-      if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Pariti on WhatsApp for a new one." });
-      if (req.method === "POST") {
-        if (body.disconnectGoogle || body.erase) await disconnectGoogle(who);
-        await changeAccount(who, body);
-      }
+      const body = req.method === "POST" ? await readBody(req) : {};
       const t = body.t ?? url.searchParams.get("t") ?? "";
-      const a = await account(who);
-      return json(res, 200, {
-        number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
-        voices: VOICES,
-        integrations: [
-          { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
-          { name: "Google", state: a.google ? "connected" : "waiting", detail: googleOn() ? (a.google ? `Mail, Drive and calendar of ${a.google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
-          { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
-        ],
-        googleConnect: googleConnectUrl(t),
-        ...a,
-      });
+      const who = linkOwner(t);
+      if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Pariti on WhatsApp for a new one." });
+      if (req.method === "POST") await change(who, body);
+      return json(res, 200, await settingsPage(who, googleConnectUrl(t)));
+    }
+    // The website dashboard (web/app/app) for a person signed in with Clerk. The website checks the sign-in
+    // and sends the Clerk user id with the shared secret.
+    if (req.method === "POST" && url.pathname === "/link/code") {
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
+      const { clerkUserId } = await readBody(req);
+      if (!clerkUserId) return json(res, 400, { error: "Need clerkUserId." });
+      return json(res, 200, { code: await linkCode(String(clerkUserId)) });
+    }
+    if (url.pathname === "/account") {
+      if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
+      const body = req.method === "POST" ? await readBody(req) : {};
+      const clerk = String(body.clerk ?? url.searchParams.get("clerk") ?? "");
+      if (!clerk) return json(res, 400, { error: "Need clerk." });
+      const who = await phoneOf(clerk);
+      if (!who) return json(res, 200, { linked: false });
+      if (req.method === "POST") await change(who, body);
+      if (body.erase) return json(res, 200, { linked: false });
+      // Google sign-in opens in the browser, so it gets a token of its own that works for one hour.
+      return json(res, 200, { linked: true, ...(await settingsPage(who, googleConnectUrl(token(who, 3600), "app"))) });
     }
     if (url.pathname === "/voice/brief" || url.pathname === "/voice/tool") {
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});

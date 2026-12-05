@@ -12,11 +12,13 @@ const WEB = env("WEB_URL", "https://pariti.co");
 // --- The settings page: one private link per person, signed with VOICE_SECRET. ---
 const LINK_DAYS = 7;
 const sign = (n: string, exp: number) => createHmac("sha256", env("VOICE_SECRET")).update(`${n}.${exp}`).digest("base64url").slice(0, 32);
-export function settingsLink(from: string) {
+// A signed token for this phone number, valid for `seconds`.
+export function token(from: string, seconds: number) {
   const n = A.digits(from);
-  const exp = Math.floor(Date.now() / 1000) + LINK_DAYS * 86400;
-  return `${WEB}/settings?t=${n}.${exp}.${sign(n, exp)}`;
+  const exp = Math.floor(Date.now() / 1000) + seconds;
+  return `${n}.${exp}.${sign(n, exp)}`;
 }
+export const settingsLink = (from: string) => `${WEB}/settings?t=${token(from, LINK_DAYS * 86400)}`;
 // The phone number a settings link belongs to, or null.
 export function linkOwner(t: string) {
   const [n, e, sig] = String(t).split(".");
@@ -27,31 +29,35 @@ export function linkOwner(t: string) {
 
 // Google sign-in goes through Composio: one sign-in page per toolkit (Gmail, Drive, Calendar), one after the other.
 // The state travels through Composio's callback, signed like a settings link.
+// The state starts with "g" when the person came from the settings link, "ga" when from the website dashboard (/app).
 const callback = (state: string) => `${env("PUBLIC_URL")}/google/callback?${new URLSearchParams({ state })}`;
-export async function googleStartUrl(t: string) {
+const doneUrl = (kind: string, n: string) => (kind === "ga" ? `${WEB}/app?google=connected` : `${settingsLink(n)}&google=connected`);
+export async function googleStartUrl(t: string, back = "") {
   const n = linkOwner(t);
   if (!n || !A.googleOn()) return null;
+  const kind = back === "app" ? "ga" : "g";
   const exp = Math.floor(Date.now() / 1000) + 600;
   const have = await A.connections(n);
   const next = A.TOOLKITS.find((t) => !have[t]);
-  if (!next) return `${settingsLink(n)}&google=connected`; // all three are connected already
-  return A.connectLink(n, next, callback(`g.${n}.${exp}.${sign("g" + n, exp)}`));
+  if (!next) return doneUrl(kind, n); // all three are connected already
+  return A.connectLink(n, next, callback(`${kind}.${n}.${exp}.${sign(kind + n, exp)}`));
 }
 // Back from Composio: check the state. If a toolkit is still missing, send them to its sign-in page;
-// when all three are connected, give back a fresh settings link.
+// when all three are connected, send them back to the page they came from.
 export async function googleFinish(state: string, status = "") {
-  const [g, n, e, sig] = String(state).split(".");
+  const [kind, n, e, sig] = String(state).split(".");
   const exp = Number(e);
-  if (g !== "g" || !n || !exp || exp < Date.now() / 1000 || !sig || sign("g" + n, exp) !== sig) throw new Error("This sign-in link is not valid or has expired.");
+  if ((kind !== "g" && kind !== "ga") || !n || !exp || exp < Date.now() / 1000 || !sig || sign(kind + n, exp) !== sig) throw new Error("This sign-in link is not valid or has expired.");
   if (status && status !== "success") throw new Error("Google did not connect.");
   const have = await A.connections(n);
   const next = A.TOOLKITS.find((t) => !have[t]);
   if (next) return A.connectLink(n, next, callback(state));
   await A.setMeta(n, { google: undefined }); // read the address again
   await A.googleEmail(n);
-  return `${settingsLink(n)}&google=connected`;
+  return doneUrl(kind, n);
 }
-export const googleConnectUrl = (t: string) => (A.googleOn() ? `${env("PUBLIC_URL")}/google/start?t=${encodeURIComponent(t)}` : null);
+export const googleConnectUrl = (t: string, back = "") =>
+  A.googleOn() ? `${env("PUBLIC_URL")}/google/start?${new URLSearchParams(back ? { t, back } : { t })}` : null;
 
 // Twilio signs every webhook: HMAC-SHA1 of the URL plus the sorted form fields.
 export function signed(url: string, params: Record<string, string>, signature: string) {
@@ -161,6 +167,12 @@ export async function whatsapp(p: Record<string, string>, send: Send, phone?: Ph
       A.setDocument(from, { files });
       text = `[The customer attached ${n} file(s): ${files.map((f) => f.type).join(", ")}]\n${text}`;
     } else if (text.length > 300) A.setDocument(from, { pasted: text });
+    // "link CODE": the code from the website dashboard (pariti.co/app) links this number to that account.
+    const code = text.match(/^link\s+([A-Za-z0-9]{6})$/i)?.[1];
+    if (code) {
+      const ok = await A.useLinkCode(code, from);
+      return await send(from, ok ? `Linked to your Pariti account. See it at ${WEB}/app` : `That code is wrong or has expired. Get a new one at ${WEB}/app`);
+    }
     if (/^(settings|beállítások|my data)$/i.test(text)) {
       return await send(from, `Your settings and everything I keep about you: ${settingsLink(from)}\nThe link is only for you and works for ${LINK_DAYS} days.`);
     }
