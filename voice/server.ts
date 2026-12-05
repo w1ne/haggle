@@ -270,8 +270,35 @@ async function openai(b: Brief, h: Hooks): Promise<Model> {
 
 // ---- HTTP + WebSocket server
 
+// Rings a phone number from our own number (SIP, voice/agent/bot.py). Its result goes to `report`.
+const SIP = !!env("SIP_USER");
+async function phoneCall(brief: Omit<Brief, "provider">, report: (text: string) => void) {
+  const to = brief.to.replace(/\D/g, "");
+  const hungarian = to.startsWith("36");
+  const ref = randomUUID();
+  placed.set(ref, report);
+  const res = await fetch(`${AGENT}/dial`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-voice-secret": SECRET },
+    body: JSON.stringify({
+      via: "phone",
+      to,
+      ref,
+      instructions: instructions({ ...brief, provider: "gemini", language: hungarian ? "Hungarian" : "English" }),
+      language: hungarian ? "hu-HU" : "en-US",
+      tools: [{ name: OUTCOME.name, description: OUTCOME.description, parameters: OUTCOME.parameters }, ...(brief.inbound ? VOICE_TOOLS : [])],
+    }),
+  });
+  if (!res.ok) {
+    placed.delete(ref);
+    throw new Error(`The call could not start: ${(await res.text()).slice(0, 200)}`);
+  }
+  return ref;
+}
+
 // Rings a number and connects the call to the model.
 async function dial(brief: Omit<Brief, "provider">, onDone?: Call["onDone"]) {
+  if (SIP) return phoneCall(brief, (text) => onDone?.({ summary: text }));
   const id = randomUUID();
   const call: Call = { brief: { provider: env("PROVIDER", "gemini") as Brief["provider"], ...brief }, status: "dialing", transcript: [], onDone };
   calls.set(id, call);
@@ -346,8 +373,13 @@ async function viaWhatsapp(o: Outbound): Promise<string | false> {
 
 // What the WhatsApp agent may do on the phone.
 const phone: Phone = {
-  callCustomer: (to) => dial({ to, customer: "", job: "", inbound: true }),
+  callCustomer: (to) => dial({ to, customer: "", job: "", inbound: true, chat: true, context: voiceContext(to), memory: memoryOf(to) }),
   async callOtherSide(b, report) {
+    // A real phone line rings anyone; WhatsApp only people who agreed to be called.
+    if (SIP) {
+      await phoneCall(b, report);
+      return "The call is being placed from our number. The customer gets the result when it ends.";
+    }
     const said = await viaWhatsapp({ brief: b, report });
     if (said) return said;
     await dial(b, (o) => report(`The call ended. ${o?.summary ?? ""}${o?.next_step ? `\nNext step: ${o.next_step}` : ""}`));
@@ -427,7 +459,7 @@ const server = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += chunk;
       const { from = "", name = "", args = {}, ref = "" } = JSON.parse(raw || "{}");
-      if (ref) {
+      if (ref && (name === OUTCOME.name || name === "call_failed")) {
         // A call we placed: its result goes to the customer who asked for it.
         const report = placed.get(ref);
         placed.delete(ref);

@@ -8,6 +8,7 @@ this service asks it for the caller's brief and passes every tool call back to i
 
 import asyncio
 import os
+import re
 
 import aiohttp
 from aiohttp import web
@@ -26,6 +27,8 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from aiortc import RTCSessionDescription
+from pipecat.transports.sip.connection import SIPConnection
+from pipecat.transports.sip.transport import SIPParams, SIPTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.whatsapp.api import WhatsAppApi, WhatsAppWebhookRequest
 from pipecat.transports.whatsapp.client import WhatsAppClient
@@ -42,14 +45,13 @@ class Gemini(GeminiLiveLLMService):
         return v is not None and v[0] >= 3
 
 
-async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict | None = None):
-    """One call. A caller's brief comes from the server; a call we placed brings its own."""
-    ref = (brief or {}).get("ref")
-    if brief is None:
-        async with http.get(f"{SERVER}/voice/brief", params={"from": caller}, headers=SECRET) as r:
-            brief = await r.json()
+async def fetch_brief(http: aiohttp.ClientSession, caller: str) -> dict:
+    async with http.get(f"{SERVER}/voice/brief", params={"from": caller}, headers=SECRET) as r:
+        return await r.json()
 
-    llm = Gemini(
+
+def gemini_for(brief: dict) -> "Gemini":
+    return Gemini(
         api_key=os.environ["GEMINI_API_KEY"],
         system_instruction=brief["instructions"],
         tools=ToolsSchema(
@@ -66,10 +68,12 @@ async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict
         settings=GeminiLiveLLMService.Settings(model=os.environ.get("GEMINI_MODEL", "gemini-4-live"), language=brief["language"]),
         http_options=HttpOptions(api_version="v1beta"),
     )
-    transport = SmallWebRTCTransport(
-        webrtc_connection=connection,
-        params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
-    )
+
+
+async def converse(transport, caller: str, brief: dict, http: aiohttp.ClientSession, hang_up, started=None):
+    """Run one conversation on any transport: the call's audio <-> Gemini Live, tools via the server."""
+    ref = brief.get("ref")
+    llm = gemini_for(brief)
     context = LLMContext([{"role": "user", "content": "The call has just been answered. Start speaking now."}])
     pair = LLMContextAggregatorPair(context)
     task = PipelineTask(Pipeline([transport.input(), pair.user(), llm, transport.output(), pair.assistant()]))
@@ -81,21 +85,130 @@ async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict
         await p.result_callback(out)
         if out.get("hangup"):  # the goodbye was said: let it play out, then end the call
             await asyncio.sleep(6)
-            await connection.disconnect()
+            await hang_up()
 
     for t in brief["tools"]:
         llm.register_function(t["name"], tool)
 
     @transport.event_handler("on_client_connected")
     async def connected(_transport, _client):
-        logger.info(f"WhatsApp call connected: {caller[:5]}…")
+        logger.info(f"call connected: {caller[:5]}…")
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
     async def disconnected(_transport, _client):
         await task.cancel()
 
-    await PipelineRunner(handle_sigint=False).run(task)
+    runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+    if started:
+        await asyncio.sleep(0.5)  # let the transport attach before the call is answered or dialled
+        await started()
+    await runner
+
+
+async def talk(connection, caller: str, http: aiohttp.ClientSession, brief: dict | None = None):
+    """One WhatsApp call. A caller's brief comes from the server; a call we placed brings its own."""
+    brief = brief or await fetch_brief(http, caller)
+    transport = SmallWebRTCTransport(
+        webrtc_connection=connection,
+        params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+    )
+    await converse(transport, caller, brief, http, connection.disconnect)
+
+
+# ---- Ordinary phone calls through a SIP provider (Zadarma): one SIP connection per call.
+SIP_DOMAIN = os.environ.get("SIP_DOMAIN", "sip.zadarma.com")
+
+
+def sip_connection() -> SIPConnection:
+    return SIPConnection(
+        user=os.environ["SIP_USER"],
+        domain=SIP_DOMAIN,
+        password=os.environ["SIP_PASSWORD"],
+        reg_interval=60,  # frequent refreshes keep the server's firewall path to the provider open
+        max_concurrent_calls=4,
+        audio_codecs=("PCMA", "PCMU"),
+    )
+
+
+def sip_number(sip_from: str) -> str:
+    """The caller's number from a SIP From header such as "x" <sip:36201234567@host>."""
+    m = re.search(r"sip:\+?(\d+)@", sip_from or "")
+    return m.group(1) if m else ""
+
+
+async def sip_listen(http: aiohttp.ClientSession, calls: set):
+    """Keep one connection waiting for a call to the number; answer each call with the agent."""
+    while True:
+        connection = sip_connection()
+        incoming: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        async def on_incoming(_c, data):
+            if not incoming.done():
+                incoming.set_result(data)
+
+        connection.add_event_handler("incoming", on_incoming)
+        try:
+            await connection.connect()
+            logger.info(f"SIP registered as {connection.aor}")
+            data = await incoming
+        except Exception as e:
+            logger.error(f"SIP listen: {e}")
+            await asyncio.sleep(30)
+            continue
+        caller = sip_number(data.get("sipFrom", ""))
+
+        async def answer_call(connection=connection, caller=caller):
+            try:
+                brief = await fetch_brief(http, caller)
+                transport = SIPTransport(connection, SIPParams(audio_in_enabled=True, audio_out_enabled=True, auto_answer=False))
+                await converse(transport, caller, brief, http, connection.hangup, started=connection.answer)
+            except Exception as e:
+                logger.error(f"SIP call: {e}")
+                await connection.disconnect()
+
+        t = asyncio.create_task(answer_call())
+        calls.add(t)
+        t.add_done_callback(calls.discard)
+        # loop: a fresh connection waits for the next call while this one talks
+
+
+async def sip_dial(brief: dict, http: aiohttp.ClientSession, failed):
+    """Ring a phone number from our number and run the conversation."""
+    connection = sip_connection()
+    transport = SIPTransport(connection, SIPParams(audio_in_enabled=True, audio_out_enabled=True))
+    answered = False
+    ready = asyncio.Event()
+
+    @transport.event_handler("on_connected")
+    async def on_connected(_t, _d=None):
+        ready.set()
+
+    @transport.event_handler("on_dialout_answered")
+    async def on_answered(_t, _d):
+        nonlocal answered
+        answered = True
+
+    @transport.event_handler("on_dialout_error")
+    async def on_error(_t, data):
+        logger.error(f"SIP dial-out: {data}")
+
+    async def place():
+        await asyncio.wait_for(ready.wait(), 20)
+        _, err = await transport.start_dialout({"sipUri": f"sip:{brief['to']}@{SIP_DOMAIN}"})
+        if err:
+            raise RuntimeError(err)
+
+    async def call_closed(_c, data):
+        if not answered:
+            await failed(brief, "they did not pick up")
+
+    connection.add_event_handler("call_closed", call_closed)
+    async def call_failed(_c, data):
+        await failed(brief, data.get("message") or "the call failed")
+
+    connection.add_event_handler("call_failed", call_failed)
+    await converse(transport, brief["to"], brief, http, connection.hangup, started=place)
 
 
 async def main():
@@ -129,6 +242,13 @@ async def main():
         if req.headers.get("x-voice-secret") != SECRET["x-voice-secret"]:
             return web.json_response({}, status=401)
         brief = await req.json()
+        if brief.get("via") == "phone":
+            if not os.environ.get("SIP_USER"):
+                return web.json_response({"error": "No phone line is set up."}, status=503)
+            t = asyncio.create_task(sip_dial(brief, http, failed))
+            calls.add(t)
+            t.add_done_callback(calls.discard)
+            return web.json_response({"ok": True})
         connection = SmallWebRTCConnection(whatsapp._ice_servers)
         connection.pc.addTransceiver("audio", direction="sendrecv")
         await connection.pc.setLocalDescription(await connection.pc.createOffer())
@@ -186,6 +306,9 @@ async def main():
     port = int(os.environ.get("AGENT_PORT", "8788"))
     await web.TCPSite(runner, "127.0.0.1", port).start()
     logger.info(f"voice agent on :{port}")
+    if os.environ.get("SIP_USER"):
+        listener = asyncio.create_task(sip_listen(http, calls))
+        calls.add(listener)
     await asyncio.Event().wait()
 
 
