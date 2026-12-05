@@ -2,7 +2,7 @@ name: Agent images
 # Builds the chat server and the voice agent. The server pulls new images by itself (voice/update.sh).
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths: ["voice/**", "web/lib/**", ".github/workflows/agent.yml"]
   workflow_dispatch:
 permissions:
@@ -23,9 +23,9 @@ jobs:
           context: .
           file: voice/Dockerfile
           push: true
-          tags: ghcr.io/w1ne/pariti-server:latest
+          tags: ghcr.io/w1ne/pariti-server:${{ github.ref_name == 'main' && 'latest' || 'dev' }}
       - uses: docker/build-push-action@v6
         with:
           context: voice/agent
           push: true
-          tags: ghcr.io/w1ne/pariti-agent:latest
+          tags: ghcr.io/w1ne/pariti-agent:${{ github.ref_name == 'main' && 'latest' || 'dev' }}
