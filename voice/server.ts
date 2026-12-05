@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Hono, type MiddlewareHandler } from "hono";
 import { serve } from "@hono/node-server";
 import { PLAIN } from "./plain.ts";
+import { NEGOTIATION_OUTCOME, callInstructions, type Negotiation } from "./negotiator.ts";
 import { VOICES, account, callEnded, changeAccount, digits, disconnectGoogle, googleOn, linkCode, meta, memoryOf, phoneOf, start, voiceAct, voiceContext, voiceTools, type Phone } from "./agent.ts";
 import { emailIn, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, metaCallReplies, metaFailures, metaMessages, metaSend, metaSigned, token, whatsapp } from "./whatsapp.ts";
 
@@ -23,6 +24,7 @@ type Brief = {
   context?: string; // what we already found in this customer's document
   language?: string;
   memory?: string; // what we know about this person from earlier chats and calls
+  negotiation?: Negotiation; // a call to a telecom provider: see negotiator.ts
 };
 
 const hungarian = (n: string) => digits(n).startsWith("36");
@@ -61,15 +63,7 @@ function instructions(b: Brief) {
       `Never invent amounts, promise savings or give legal advice.`,
       `Keep the call under five minutes. At the end, repeat the list back in two sentences, say you will carry on in WhatsApp and they can send you bills there, say goodbye, then call report_outcome with reached_person true and a summary.`,
     ].join("\n");
-  return [
-    `You are an AI assistant on a phone call, calling a business on behalf of a customer named ${b.customer}.`,
-    `Speak only ${b.language}, in the polite formal register, in short natural sentences, one question at a time. Do not switch language because of a name, an address or an accent.`,
-    `Open by saying that you are Pariti, an AI negotiation assistant acting on behalf of ${b.customer}, that you may discuss their contract and negotiate better terms, that any final agreement needs ${b.customer}'s approval, and that written notes of this call are being taken. If asked, confirm again that you are an AI. Never accept or agree to final terms yourself: collect their answer for ${b.customer} to approve.`,
-    `Why you are calling: ${b.job}`,
-    `Go through these requested contract changes one at a time, in this order, and for each learn whether they accept it, refuse it, or propose something else:\n${(b.asks ?? []).map((x, i) => `${i + 1}. ${x}`).join("\n")}\nAsk them to send the revised contract in writing.`,
-    `Never invent offers, facts or deadlines. Never agree to buy, book, sign or pay for anything: say the customer will decide after reading it in writing.`,
-    `When you have their answers, thank them, say goodbye, then call report_outcome. If you reach a recorded menu, voicemail or hold music, call report_outcome with reached_person false.`,
-  ].join("\n");
+  return callInstructions({ ...b, language: b.language ?? (hungarian(b.to) ? "Hungarian" : "English") });
 }
 
 const OUTCOME = {
@@ -92,6 +86,7 @@ const OUTCOME = {
         },
       },
       summary: { type: "string", description: "Two sentences in English" },
+      ...NEGOTIATION_OUTCOME,
     },
     required: ["reached_person", "summary"],
   },
