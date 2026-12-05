@@ -64,7 +64,7 @@ flowchart LR
     web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Pariti]
   end
   subgraph Server[Always-on server, Docker]
-    srv[voice/server.ts<br/>chat agent, memory, tools]
+    srv[voice/server.ts + agent.ts<br/>Mastra agent, memory,<br/>tools, follow-ups]
     bot[voice/agent/bot.py<br/>Pipecat voice agent]
   end
   meta[Meta WhatsApp Cloud API]
@@ -86,6 +86,7 @@ flowchart LR
   srv -- /api/audit, /api/reply --> web
   web --> flash
   srv --> flash
+  srv -- Gmail, Drive, Calendar --> composio[Composio]
   bot --> live
   web -- voice in the browser --> live
 ```
@@ -106,14 +107,18 @@ There are four ways in, and one agent behind them.
   - `app/api/reply/route.ts`: reads the other side's answer and writes the next move.
   - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Pariti". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
   - `lib/schema.ts`: the data shapes and all arithmetic. The model never adds up money.
-- `voice/server.ts` and `voice/whatsapp.ts`: the chat agent.
-  - A tool loop on Gemini Flash. Tools: `check_document`, `message_for_other_side`, `read_their_reply`, `remember`, `call_customer`, `call_other_side`.
-  - `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
-  - One conversation and one memory for each phone number, kept in a file on a Docker volume.
-  - `voice/google.ts`: Gmail, Drive and Calendar through Composio (free tier, plain REST, no Google app of our own), connected per person from the settings page (`/google/start`, `/google/callback`). Composio keeps one connection per toolkit, so the sign-in chains three Composio pages (Gmail, then Drive, then Calendar). Tools: `search_email`, `read_email`, `check_email_attachment`, `draft_email_reply` (a draft, never sent), `search_drive`, `check_drive_file`, `upcoming_events`, `add_calendar_event`. Set `COMPOSIO_API_KEY`.
+- `voice/agent.ts`: the chat agent, built on [Mastra](https://mastra.ai). Our own code is the prompt and Pariti's own tools; the rest is the framework.
+  - Mastra `Agent` on Gemini Flash (AI SDK Google provider, `GEMINI_TEXT_MODEL`). Up to 12 tool steps per turn; the last step must be a written reply.
+  - Mastra `Memory` in a LibSQL file (`voice/.data/pariti.db`, the Docker volume). One thread per phone number (last 30 messages) and resource-scoped working memory per person: name, lasting facts, and their deals (what, other side, cost, renewal, status from a fixed set: found, checking, waiting_for_them, negotiating, agreed, no_deal, dropped; `agreed` needs the other side's words as evidence). Settings, the checked document and the Google address sit in the thread's metadata.
+  - Pariti's tools (Mastra `createTool`): `track_deal`, `follow_up`, `check_document`, `message_for_other_side`, `read_their_reply`, `call_customer`, `call_other_side`. `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
+  - Google through [Composio](https://composio.dev)'s Mastra provider: a fixed set of Gmail, Drive and Calendar tools per person (Composio user id = phone digits): fetch and read email, get attachments, create a draft (never send), find and download Drive files, list and create calendar events. A file from Gmail or Drive goes to `check_document` by its download link. Connected from the settings page (`/google/start`, `/google/callback`); Composio keeps one connection per toolkit, so the sign-in chains three Composio pages. Set `COMPOSIO_API_KEY`.
+  - Follow-ups are Mastra workflow runs: `follow-up` sleeps until the time is due (`sleepUntil`), then runs the agent with "[Your own follow-up is due: …]" and sends its answer on WhatsApp. `follow_up` starts a run; a new one for the same deal cancels the old. After every turn an output processor plans a follow-up in two days for each open deal that has none, so no deal is left without a next step.
+  - Durability: runs are stored in the LibSQL file. On start the server calls `startWorkers()` and `restartAllActiveWorkflowRuns()`; Mastra's recovery loop (every 20 s) restarts a sleeping run once the lease of the stopped process has expired (15 s), and the run fires at its time, or at once if that time passed while the server was down. Tested by stopping a process with a sleeping run and starting another. One server process per LibSQL file: Mastra's in-process event bus does not support several instances on one store. Chats kept by the old agent in `chats.json` are not imported.
+- `voice/whatsapp.ts`: WhatsApp glue: Meta webhook parsing and sending, media download, voice note transcription, the settings link and the Google sign-in hand-off.
+- `voice/server.ts`: the HTTP server: `/meta`, `/settings`, `/google/*`, `/voice/brief` and `/voice/tool` for the voice agent, and call placing.
 - `voice/agent/bot.py`: the voice agent, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
-  - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.
+  - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory and deals from Mastra, document findings, tools as JSON schemas). It passes every tool call back to the server, which runs the same Mastra and Composio tools as the chat.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
   - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Pariti call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.

@@ -7,7 +7,7 @@ type Account = {
   voices: string[];
   settings: { voice?: string; language?: string };
   memory: string[];
-  deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number }[];
+  deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; evidence?: string; next?: string; at?: number }[];
   chat: { who: "you" | "pariti"; text: string }[];
   document: string | null;
   google: string | null;
@@ -127,7 +127,7 @@ export default function Settings() {
                   {d.what}
                   {d.other ? <span className="text-zinc-400"> · {d.other}</span> : null}
                 </span>
-                <span className="shrink-0 text-sm text-lime-300">{d.status}</span>
+                <span className="shrink-0 text-sm text-lime-300">{d.status.replace(/_/g, " ")}</span>
               </div>
               <div className="text-sm text-zinc-500">
                 {[d.cost, d.renews && `renews ${d.renews}`].filter(Boolean).join(" · ")}
