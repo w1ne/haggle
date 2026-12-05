@@ -10,8 +10,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { googleOn } from "./google.ts";
 import { PLAIN } from "./plain.ts";
-import { VOICES, VOICE_TOOLS, account, changeAccount, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, startFollowUps, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
+import { VOICES, VOICE_TOOLS, account, changeAccount, disconnectGoogle, googleConnectUrl, googleFinish, googleStartUrl, graph, linkOwner, settingsOf, metaCallReplies, memoryOf, metaMessages, metaSend, metaSigned, rememberCall, signed, startFollowUps, voiceAct, voiceContext, whatsapp, type Phone } from "./whatsapp.ts";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -451,6 +452,23 @@ const server = createServer(async (req, res) => {
       return;
     }
     // The voice agent asks what to say to this caller, and hands back every tool call.
+    // Google sign-in. The browser comes here directly, so these two need no secret; the signed token and state are the proof.
+    if (url.pathname === "/google/start") {
+      const to = googleStartUrl(url.searchParams.get("t") ?? "");
+      if (!to) return json(res, 403, { error: "This link has expired, or Google is not set up. Send “settings” to Pariti on WhatsApp for a new one." });
+      res.writeHead(302, { location: to }).end();
+      return;
+    }
+    if (url.pathname === "/google/callback") {
+      const code = url.searchParams.get("code");
+      if (!code) return json(res, 400, { error: "Google did not connect." });
+      try {
+        res.writeHead(302, { location: await googleFinish(url.searchParams.get("state") ?? "", code) }).end();
+      } catch (e) {
+        json(res, 400, { error: e instanceof Error ? e.message : "Google did not connect." });
+      }
+      return;
+    }
     // The settings page (web/app/settings), through the website with the shared secret.
     if (url.pathname === "/settings") {
       if (!SECRET || req.headers["x-voice-secret"] !== SECRET) return json(res, 401, {});
@@ -462,14 +480,20 @@ const server = createServer(async (req, res) => {
       }
       const who = linkOwner(body.t ?? url.searchParams.get("t") ?? "");
       if (!who) return json(res, 403, { error: "This link has expired. Send “settings” to Pariti on WhatsApp for a new one." });
-      if (req.method === "POST") changeAccount(who, body);
+      if (req.method === "POST") {
+        if (body.disconnectGoogle || body.erase) await disconnectGoogle(who);
+        changeAccount(who, body);
+      }
+      const t = body.t ?? url.searchParams.get("t") ?? "";
       return json(res, 200, {
         number: `+${who.slice(0, -4).replace(/\d/g, "•")}${who.slice(-4)}`,
         voices: VOICES,
         integrations: [
           { name: "WhatsApp", state: "connected", detail: "Chat and calls with Pariti on this number." },
+          { name: "Google", state: googleOn() && account(who).google ? "connected" : "waiting", detail: googleOn() ? (account(who).google ? `Mail, Drive and calendar of ${account(who).google}.` : "Lets Pariti look through your mail and files, and add to your calendar.") : "Google sign-in is being set up." },
           { name: "Phone calls", state: SIP ? "connected" : "waiting", detail: SIP ? "Pariti calls and answers from its own number." : "Pariti's own phone number is being set up." },
         ],
+        googleConnect: googleConnectUrl(t),
         ...account(who),
       });
     }

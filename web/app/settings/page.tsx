@@ -10,6 +10,8 @@ type Account = {
   deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; next?: string; at?: number }[];
   chat: { who: "you" | "pariti"; text: string }[];
   document: string | null;
+  google: string | null;
+  googleConnect: string | null;
   integrations: { name: string; state: "connected" | "waiting"; detail: string }[];
   error?: string;
 };
@@ -22,6 +24,7 @@ export default function Settings() {
   const [a, setA] = useState<Account | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [justConnected, setJustConnected] = useState(false);
 
   async function load(res: Promise<Response>) {
     const r = await res;
@@ -32,6 +35,7 @@ export default function Settings() {
   useEffect(() => {
     const token = new URLSearchParams(location.search).get("t") ?? "";
     setT(token);
+    setJustConnected(new URLSearchParams(location.search).get("google") === "connected");
     if (!token) return setError("Open this page from the link Pariti sends you. Write “settings” to Pariti on WhatsApp.");
     load(fetch(`/api/settings?t=${encodeURIComponent(token)}`));
   }, []);
@@ -86,6 +90,7 @@ export default function Settings() {
 
       <section className={card}>
         <h2 className={h2}>Connected</h2>
+        {justConnected && a.google && <p className="mt-3 text-sm text-lime-300">Google connected as {a.google}.</p>}
         <ul className="mt-3 divide-y divide-white/5">
           {a.integrations.map((i) => (
             <li key={i.name} className="flex items-center justify-between gap-4 py-3">
@@ -93,9 +98,19 @@ export default function Settings() {
                 <div className="text-white">{i.name}</div>
                 <div className="text-sm text-zinc-500">{i.detail}</div>
               </div>
-              <span className={i.state === "connected" ? "text-sm text-lime-300" : "text-sm text-amber-300"}>
-                {i.state === "connected" ? "Connected" : "Waiting"}
-              </span>
+              {i.name === "Google" && a.google ? (
+                <button className="text-sm text-zinc-400 underline hover:text-red-300" onClick={() => change({ disconnectGoogle: true })}>
+                  Disconnect {a.google}
+                </button>
+              ) : i.name === "Google" && a.googleConnect ? (
+                <a className="rounded-xl bg-lime-300 px-3 py-1.5 text-sm font-medium text-black" href={a.googleConnect}>
+                  Connect Google
+                </a>
+              ) : (
+                <span className={i.state === "connected" ? "text-sm text-lime-300" : "text-sm text-amber-300"}>
+                  {i.state === "connected" ? "Connected" : "Waiting"}
+                </span>
+              )}
             </li>
           ))}
         </ul>

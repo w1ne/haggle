@@ -9,6 +9,7 @@ import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GoogleGenAI } from "@google/genai";
+import * as G from "./google.ts";
 import { money, termValue, won, type Audit, type Extraction, type ReplyReview } from "../web/lib/schema.ts";
 
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -25,6 +26,7 @@ type Chat = {
   busy?: boolean;
   memory?: string[]; // lasting facts about this person, kept across chats and calls
   settings?: Settings;
+  google?: { email: string; refresh: string }; // their Google account, connected on the settings page
   deals?: Deal[]; // the contracts, bills and quotes this person has, and where each stands
   later?: { at: number; why: string }[]; // follow-ups not tied to one deal
   lastHeard?: number; // when they last wrote (WhatsApp allows free messages for 24 hours after)
@@ -85,12 +87,42 @@ export function linkOwner(t: string) {
   if (!n || !exp || exp < Date.now() / 1000 || !sig || sign(n, exp) !== sig) return null;
   return n;
 }
+// Google sign-in: the state that travels through Google's consent page, signed like a settings link.
+export function googleStartUrl(t: string) {
+  const n = linkOwner(t);
+  if (!n || !G.googleOn()) return null;
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  return G.consentUrl(`g.${n}.${exp}.${sign("g" + n, exp)}`);
+}
+// Back from Google: check the state, keep the refresh token, and give back a fresh settings link.
+export async function googleFinish(state: string, code: string) {
+  const [g, n, e, sig] = String(state).split(".");
+  const exp = Number(e);
+  if (g !== "g" || !n || !exp || exp < Date.now() / 1000 || !sig || sign("g" + n, exp) !== sig) throw new Error("This sign-in link is not valid or has expired.");
+  const k = key(n);
+  const c: Chat = chats.get(k) ?? { history: [] };
+  chats.set(k, c);
+  c.google = await G.exchangeCode(code);
+  save();
+  return `${settingsLink(n)}&google=connected`;
+}
+export async function disconnectGoogle(from: string) {
+  const c = chats.get(key(from));
+  if (!c?.google) return;
+  await G.revoke(c.google.refresh);
+  c.google = undefined;
+  save();
+}
+export const googleOf = (from: string) => chats.get(key(from))?.google?.email ?? null;
+export const googleConnectUrl = (t: string) => (G.googleOn() ? `${env("PUBLIC_URL")}/google/start?t=${encodeURIComponent(t)}` : null);
+
 export const settingsOf = (from: string): Settings => chats.get(key(from))?.settings ?? {};
 // What the page shows: the person's settings, memory and conversation (text only).
 export function account(from: string) {
   const c = chats.get(key(from));
   return {
     settings: c?.settings ?? {},
+    google: c?.google?.email ?? null,
     memory: c?.memory ?? [],
     deals: c?.deals ?? [],
     chat: (c?.history ?? [])
@@ -230,6 +262,35 @@ function remember(k: string, fact: string) {
 }
 const REMEMBER = "Keep one lasting fact about this person for future chats and calls: their name, what they rent or buy, who the other side is, what they want, how they like to be spoken to. One short sentence. Not for amounts from a document.";
 
+// --- Google: look through their mail, files and calendar. Drafts only, never sends. ---
+const str = (description: string) => ({ type: "string", description });
+const GOOGLE = [
+  { name: "search_email", description: "Search the person's Gmail with Gmail search syntax (from:, subject:, newer_than:, has:attachment). Up to 8 results with id, from, subject, date, snippet. Ask their permission before each search.", schema: { type: "object", properties: { query: str("Gmail search query, e.g. 'subject:renewal newer_than:90d'") }, required: ["query"] } },
+  { name: "read_email", description: "Read one email by its id: headers, plain text body, and the names and ids of its attachments.", schema: { type: "object", properties: { id: str("Message id from search_email") }, required: ["id"] } },
+  { name: "draft_email_reply", description: "Save a reply as a DRAFT in their Gmail, in the same thread. Never sends: they send it themselves.", schema: { type: "object", properties: { id: str("Id of the message to reply to"), body: str("The reply text") }, required: ["id", "body"] } },
+  { name: "search_drive", description: "Search the person's Google Drive by name or text. Returns name, id, mimeType, modifiedTime.", schema: { type: "object", properties: { text: str("Words to look for") }, required: ["text"] } },
+  { name: "upcoming_events", description: "List the person's calendar events for the next days.", schema: { type: "object", properties: { days: { type: "number", description: "How many days ahead, default 14" } } } },
+  { name: "add_calendar_event", description: "Add an event to the person's calendar: a renewal reminder, a negotiation call.", schema: { type: "object", properties: { title: str("Event title"), start: str("Start as ISO date-time, e.g. 2027-01-15T10:00:00"), minutes: { type: "number", description: "Duration in minutes, default 30" }, description: str("Notes") }, required: ["title", "start"] } },
+];
+// Only in the chat: these put a file through the document check.
+const GOOGLE_CHAT = [
+  { name: "check_email_attachment", description: "Download a PDF or image attachment of an email and check it like a document the customer sent. Takes about two minutes.", schema: { type: "object", properties: { id: str("Message id"), attachment: str("Attachment id or file name from read_email") }, required: ["id", "attachment"] } },
+  { name: "check_drive_file", description: "Take a Google Doc, PDF or image from the person's Drive and check it like a document the customer sent. Takes about two minutes.", schema: { type: "object", properties: { id: str("File id from search_drive") }, required: ["id"] } },
+];
+async function googleAct(c: Chat | undefined, name: string, a: any): Promise<string | undefined> {
+  if (![...GOOGLE, ...GOOGLE_CHAT].some((t) => t.name === name)) return undefined;
+  if (!c?.google) return G.NOT_CONNECTED;
+  const r = c.google.refresh;
+  const json = (x: unknown) => JSON.stringify(x);
+  if (name === "search_email") return json(await G.searchEmail(r, String(a.query ?? "")));
+  if (name === "read_email") return json(await G.readEmail(r, String(a.id)));
+  if (name === "draft_email_reply") return await G.draftReply(r, String(a.id), String(a.body ?? ""));
+  if (name === "search_drive") return json(await G.searchDrive(r, String(a.text ?? "")));
+  if (name === "upcoming_events") return json(await G.upcomingEvents(r, Number(a.days) || 14));
+  if (name === "add_calendar_event") return await G.addEvent(r, { title: String(a.title), start: String(a.start), minutes: a.minutes, description: a.description });
+  return undefined;
+}
+
 export const VOICE_TOOLS = [
   { name: "remember", description: REMEMBER, parameters: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
   { name: DEAL.name, description: DEAL.description, parameters: DEAL.schema },
@@ -244,6 +305,7 @@ export const VOICE_TOOLS = [
     description: "Put the ready-to-forward message for the other side into the customer's WhatsApp chat. Only works after a document has been checked.",
     parameters: { type: "object", properties: {} },
   },
+  ...GOOGLE.map((t) => ({ name: t.name, description: t.description, parameters: t.schema })),
 ];
 
 export async function voiceAct(from: string, name: string, args: any, send: Send) {
@@ -262,7 +324,7 @@ export async function voiceAct(from: string, name: string, args: any, send: Send
     await send(k, c.sent);
     return "The message is in their chat, ready to forward.";
   }
-  return "Unknown tool.";
+  return (await googleAct(c, name, args ?? {})) ?? "Unknown tool.";
 }
 
 // After a call, the chat agent should know what was said.
@@ -460,6 +522,7 @@ export type Phone = {
 };
 
 const TOOLS = [
+  ...[...GOOGLE, ...GOOGLE_CHAT].map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })),
   { name: DEAL.name, description: DEAL.description, input_schema: DEAL.schema },
   { name: FOLLOW.name, description: FOLLOW.description, input_schema: FOLLOW.schema },
   { name: "remember", description: REMEMBER, input_schema: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
@@ -509,6 +572,7 @@ You work like a personal agent who keeps coming back, not a one-off checker:
 - After each step, plan the next one with follow_up: check back a day after a message went to the other side, remind them a month before a renewal, ask how a call went. Then do it when you are woken.
 
 You act through your tools. Decide yourself which to use; do not ask permission for reading or checking. Ask first only before phoning anyone.
+- When they have connected Google, you can look through their email for bills, contracts, renewals and quotes (with their permission for each search), find files in their Drive, add renewals and calls to their calendar, and draft replies in Gmail. You never send email: the draft waits for them. If Google is not connected and it would help, tell them to write "settings" and connect it.
 - A document arrived (a note in the message says so), or they pasted its text: tell them in one line you are on it, then call check_document.
 - They want to push back in writing: message_for_other_side.
 - They forward what the other side answered: read_their_reply with that text.
@@ -604,6 +668,17 @@ async function run(from: string, c: Chat, text: string, send: Send, phone?: Phon
   }
 }
 
+// Run the document in c.files or c.pasted through the audit and send the result to the customer.
+async function checkDocument(c: Chat, from: string, send: Send) {
+  const form = new FormData();
+  for (const [i, f] of (c.files ?? []).entries()) form.append("files", new Blob([new Uint8Array(f.data)], { type: f.type }), `document-${i}`);
+  form.append("text", c.pasted ?? "");
+  Object.assign(c, await audit(form), { sent: undefined, review: undefined, files: undefined, pasted: undefined });
+  const text = report(c.extraction!, c.audit!);
+  await send(from, text);
+  return `Sent to the customer:\n${text}`;
+}
+
 async function act(c: Chat, name: string, input: any, from: string, send: Send, phone?: Phone) {
   if (name === "remember") return remember(from, String(input?.fact ?? ""));
   if (name === DEAL.name) return trackDeal(from, input ?? {});
@@ -611,13 +686,20 @@ async function act(c: Chat, name: string, input: any, from: string, send: Send, 
   const number = "+" + from.replace(/\D/g, "");
   if (name === "check_document") {
     if (!c.files?.length && !c.pasted) return "FAILED: no document yet. Ask the customer to send a photo, a PDF or the text.";
-    const form = new FormData();
-    for (const [i, f] of (c.files ?? []).entries()) form.append("files", new Blob([new Uint8Array(f.data)], { type: f.type }), `document-${i}`);
-    form.append("text", c.pasted ?? "");
-    Object.assign(c, await audit(form), { sent: undefined, review: undefined, files: undefined, pasted: undefined });
-    const text = report(c.extraction!, c.audit!);
-    await send(from, text);
-    return `Sent to the customer:\n${text}`;
+    return await checkDocument(c, from, send);
+  }
+  // A file from their Gmail or Drive goes the same way as one they sent in the chat.
+  if (name === "check_email_attachment" || name === "check_drive_file") {
+    if (!c.google) return G.NOT_CONNECTED;
+    const f = name === "check_drive_file" ? await G.driveFile(c.google.refresh, String(input.id)) : await G.emailAttachment(c.google.refresh, String(input.id), String(input.attachment));
+    if (f.type !== "application/pdf" && !f.type.startsWith("image/")) return `FAILED: that is a ${f.type} file; only PDFs and images can be checked.`;
+    c.files = [{ data: f.data, type: f.type }];
+    c.pasted = undefined;
+    return await checkDocument(c, from, send);
+  }
+  {
+    const g = await googleAct(c, name, input);
+    if (g !== undefined) return g;
   }
   if (!c.audit) return "FAILED: no document has been checked yet.";
   if (name === "message_for_other_side") {
