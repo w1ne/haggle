@@ -1,8 +1,11 @@
 use serde::Serialize;
+use utoipa::ToSchema;
 
 use super::outcome::Outcome;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// `ringing`: an inbound call before its media stream started. `ended`, `failed` and
+/// `no_answer` are final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CallStatus {
     Dialing,
@@ -14,14 +17,16 @@ pub(crate) enum CallStatus {
     NoAnswer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// `agent` is the voice model; `them` is the other party on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Speaker {
     Agent,
     Them,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Consecutive speech of one speaker, as the model transcribed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct TranscriptLine {
     pub(crate) who: Speaker,
     pub(crate) text: String,
@@ -36,7 +41,7 @@ pub(crate) struct CallRecord {
 }
 
 /// The `GET /calls/{id}` answer.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct CallView {
     pub(crate) status: CallStatus,
     pub(crate) transcript: Vec<TranscriptLine>,

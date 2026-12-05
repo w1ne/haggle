@@ -1,6 +1,8 @@
 //! The `POST /call` body and its validation.
 
 use serde::Deserialize;
+use utoipa::ToSchema;
+use utoipa::openapi::schema::{Array, ArrayBuilder, ObjectBuilder, Type};
 
 use crate::models::{Brief, Direction};
 
@@ -11,19 +13,60 @@ const MAX_OFFER: usize = 1_000;
 const MAX_ASKS: usize = 20;
 const MAX_ASK: usize = 500;
 
-#[derive(Debug, Deserialize)]
+/// What the agent must do on the call. The bridge trims spaces from each text before the
+/// checks, and lengths count characters. A blank `email` or `bestOffer` counts as not sent.
+/// Fields that are not listed here are ignored.
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CallRequest {
+    /// The number to call, in E.164 form: `+` and 8 to 15 digits. It may be empty or left out
+    /// only when the bridge has no carrier (no Twilio settings); then no phone call is placed.
     #[serde(default)]
+    #[schema(pattern = r"^\+[0-9]{8,15}$", examples("+36201234567"))]
     to: String,
+    /// The name of the customer the agent speaks for.
     #[serde(default)]
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 200,
+        examples("Test Customer")
+    )]
     customer: String,
+    /// The work to get a price or terms for.
     #[serde(default)]
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 2000,
+        examples("Replace the front brake pads of a car")
+    )]
     job: String,
+    /// An address where the business can send a written quote.
+    #[schema(max_length = 254, examples("customer@example.com"))]
     email: Option<String>,
+    /// The best offer the customer already has, as free text.
+    #[schema(max_length = 1000, examples("45000 HUF from another garage"))]
     best_offer: Option<String>,
     #[serde(default)]
+    #[schema(schema_with = asks_schema)]
     asks: Vec<String>,
+}
+
+fn asks_schema() -> Array {
+    let ask = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .min_length(Some(1))
+        .max_length(Some(MAX_ASK));
+    ArrayBuilder::new()
+        .items(ask)
+        .max_items(Some(MAX_ASKS))
+        .description(Some(
+            "Contract changes to ask for, in order. When the list is not empty, \
+             the call is about terms, not a price.",
+        ))
+        .examples([serde_json::json!(["Payment 30 days after the work"])])
+        .build()
 }
 
 impl CallRequest {
@@ -88,6 +131,8 @@ fn bounded(name: &str, value: &str, max_chars: usize) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
+    use utoipa::PartialSchema as _;
+
     use super::*;
 
     fn request(to: &str) -> CallRequest {
@@ -138,5 +183,22 @@ mod tests {
         let mut missing = request("");
         missing.customer = "  ".to_owned();
         assert!(missing.into_brief(false).is_err());
+    }
+
+    #[test]
+    fn schema_limits_match_the_validation() {
+        let schema = serde_json::to_value(CallRequest::schema()).unwrap();
+        let properties = &schema["properties"];
+        for (field, max) in [
+            ("customer", MAX_NAME),
+            ("job", MAX_JOB),
+            ("email", MAX_EMAIL),
+            ("bestOffer", MAX_OFFER),
+        ] {
+            assert_eq!(properties[field]["maxLength"], max, "{field}");
+        }
+        assert_eq!(properties["asks"]["maxItems"], MAX_ASKS);
+        assert_eq!(properties["asks"]["items"]["maxLength"], MAX_ASK);
+        assert_eq!(schema["required"], serde_json::json!(["customer", "job"]));
     }
 }

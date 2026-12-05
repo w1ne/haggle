@@ -1,7 +1,7 @@
-mod incoming_call;
-mod media_stream;
-mod place_call;
-mod reports;
+pub(super) mod incoming_call;
+pub(super) mod media_stream;
+pub(super) mod place_call;
+pub(super) mod reports;
 
 pub(crate) use incoming_call::incoming_call;
 pub(crate) use media_stream::media_stream;

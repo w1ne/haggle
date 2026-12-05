@@ -22,6 +22,10 @@ path = "src/bin/fake_phone.rs"
 name = "region-probe"
 path = "src/bin/region_probe.rs"
 
+[[bin]]
+name = "print-openapi"
+path = "src/bin/print_openapi.rs"
+
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
@@ -46,6 +50,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # No default features: they include `tracing-log`, which prints dependencies' `log` records,
 # and tungstenite logs the Gemini request line with the API key at trace level.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "smallvec", "std"] }
+utoipa = "6.0.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 webpki-roots = "1.0.12"
 

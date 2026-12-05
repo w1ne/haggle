@@ -288,6 +288,16 @@ curl -i -N --max-time 8 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec
   -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" $B/media
 ```
 
+### API description
+
+[`openapi.json`](openapi.json) describes the endpoints above in OpenAPI 3.1. It is made from the code: from the request and response types and from the annotations on the handlers. Do not edit it by hand. After you change the HTTP surface, make it again in this folder:
+
+```sh
+cargo run --quiet --bin print-openapi > openapi.json
+```
+
+`cargo test` includes the test `tests/openapi.rs`. It fails when the file is not the same as what the code makes, and when a route of the router has no description. The server has no Swagger UI. Open the file in any OpenAPI viewer, or import it into Postman.
+
 ## 8. Turn modes
 
 The end-of-speech detector runs in both modes. It counts time in samples. Speech starts after about 60 ms above `SPEECH_RMS`. After the callee stops, it reports "early end" after `EARLY_END_MS` of silence and "commit" after `COMMIT_MS` of silence.

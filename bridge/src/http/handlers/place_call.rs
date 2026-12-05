@@ -11,15 +11,45 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tracing::{info, warn};
+use utoipa::ToSchema;
 
 use crate::http::auth::has_voice_secret;
 use crate::http::call_request::CallRequest;
-use crate::http::responses::{error_response, unauthorized};
+use crate::http::responses::{ErrorBody, error_response, unauthorized};
 use crate::models::{Brief, CallId, CallStatus};
 use crate::services::call::{CarrierLeg, NewCall, start_call};
 use crate::services::context::AppContext;
 use crate::twilio::{OutboundCall, connect_stream};
 
+/// The `POST /call` answer.
+#[allow(dead_code, reason = "OpenAPI mirror; only its schema is read")]
+#[derive(ToSchema)]
+pub(crate) struct CallCreated {
+    /// The call id for `GET /calls/{id}`.
+    #[schema(format = "uuid", examples("00000000-0000-4000-8000-000000000000"))]
+    id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/call",
+    tag = "calls",
+    summary = "Start an outbound call",
+    description = "Opens the model session at once. With a carrier (Twilio settings), the bridge \
+        also asks Twilio to call `to` and answers after Twilio accepted the call. Without a \
+        carrier, no phone call is placed and a phone may connect to `GET /media` itself.",
+    request_body(content = CallRequest, content_type = "application/json"),
+    responses(
+        (status = 200, description = "The call started.", body = CallCreated),
+        (status = 400, description = "The body is not valid JSON for this schema, or a field \
+            breaks a limit.", body = ErrorBody),
+        (status = 401, description = "Wrong or missing `x-voice-secret`.", body = ErrorBody),
+        (status = 413, description = "The body is larger than 32 KiB. axum answers in plain \
+            text, before the secret is checked.", body = String, content_type = "text/plain"),
+        (status = 502, description = "Twilio did not place the call.", body = ErrorBody),
+    ),
+    security(("voice_secret" = [])),
+)]
 pub(crate) async fn place_call(
     State(context): State<Arc<AppContext>>,
     headers: HeaderMap,

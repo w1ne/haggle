@@ -12,5 +12,5 @@ pub mod twilio;
 
 pub use config::{Config, Secret, TurnMode};
 pub use error::Error;
-pub use http::serve;
+pub use http::{openapi_json, serve};
 pub use models::CallId;

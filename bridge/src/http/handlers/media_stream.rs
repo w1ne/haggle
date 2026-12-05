@@ -24,6 +24,22 @@ struct StreamStart {
     call_id: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/media",
+    tag = "twilio",
+    summary = "WebSocket for Twilio Media Streams",
+    description = "Twilio connects here after the TwiML `<Connect><Stream>` of `POST /call` or \
+        `POST /voice`. Without a carrier, the `fake-phone` binary connects the same way. The frames are Twilio Media \
+        Streams JSON messages, which OpenAPI cannot describe. The `start` message must arrive \
+        within 5 seconds and carry the call id as the custom parameter `id`. The bridge closes \
+        the socket for an unknown id or an id whose stream is already attached.",
+    responses(
+        (status = 101, description = "Switching Protocols: the WebSocket is open."),
+        (status = 400, description = "Not a valid WebSocket upgrade request. axum answers in \
+            plain text.", body = String, content_type = "text/plain"),
+    ),
+)]
 pub(crate) async fn media_stream(
     State(context): State<Arc<AppContext>>,
     upgrade: WebSocketUpgrade,

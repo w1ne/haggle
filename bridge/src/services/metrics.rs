@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use hdrhistogram::Histogram;
 use serde::Serialize;
+use utoipa::ToSchema;
+use utoipa::openapi::schema::{Object, ObjectBuilder, Ref};
 
 use crate::error::Error;
 
@@ -70,13 +72,35 @@ pub(crate) struct Metrics {
     false_starts: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// The `GET /stats` answer: latency per stage since the process started, and counters.
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct StatsView {
+    #[schema(schema_with = stages_schema)]
     pub(crate) stages: BTreeMap<&'static str, StageStats>,
     pub(crate) counters: Counters,
 }
 
-#[derive(Debug, Clone, Serialize)]
+fn stages_schema() -> Object {
+    let described = ObjectBuilder::new().description(Some(
+        "One entry per stage. `prewarm`: `POST /call` or `POST /voice` to the model's \
+         `setupComplete`. `greeting`: the phone's `start` to the first agent audio sent to the \
+         phone. `answer_gap`: the callee's last speech sample to the first agent audio sent to \
+         the phone. The two `*_processing` stages: the bridge's own time for one audio frame in \
+         each direction.",
+    ));
+    STAGES
+        .iter()
+        .fold(described, |object, stage| {
+            object
+                .property(stage.name(), Ref::from_schema_name(StageStats::name()))
+                .required(stage.name())
+        })
+        .build()
+}
+
+/// Latency of one stage in milliseconds, from a histogram with 3 significant digits.
+/// Every value is 0 while `count` is 0.
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct StageStats {
     pub(crate) count: u64,
     pub(crate) p10_ms: f64,
@@ -87,11 +111,16 @@ pub(crate) struct StageStats {
     pub(crate) max_ms: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Totals since the process started.
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct Counters {
+    /// Calls created, outbound and inbound.
     pub(crate) calls: u64,
+    /// Model turns that completed.
     pub(crate) turns: u64,
+    /// Answers cancelled because the callee spoke again before the commit (`early` mode).
     pub(crate) false_starts: u64,
+    /// Recorder events lost because the recorder's channel was full.
     pub(crate) dropped_events: u64,
 }
 
