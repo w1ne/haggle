@@ -126,8 +126,10 @@ export const text = (l: Lang) => T[l];
 
 // --- Money: formatting and arithmetic in code. The model never adds up. ---
 export function price(n: number, currency = "HUF", l: Lang = "English") {
+  // Forint the Hungarian way in both languages: "9 990 Ft".
+  if (currency === "HUF") return `${String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ")} Ft`;
   try {
-    return new Intl.NumberFormat(l === "Hungarian" ? "hu-HU" : "en-GB", { style: "currency", currency, maximumFractionDigits: currency === "HUF" ? 0 : 2, minimumFractionDigits: 0 }).format(n);
+    return new Intl.NumberFormat(l === "Hungarian" ? "hu-HU" : "en-US", { style: "currency", currency, maximumFractionDigits: currency === "HUF" ? 0 : 2, minimumFractionDigits: 0 }).format(n);
   } catch {
     return `${Math.round(n).toLocaleString("en")} ${currency}`;
   }
@@ -242,7 +244,7 @@ export function dealsList(deals: Deal[], l: Lang, question?: string): Rich | str
 export function dealCard(d: Deal, l: Lang): Rich {
   const t = T[l];
   const lines = [
-    `*${d.what}*${d.other ? ` · ${d.other}` : ""}`,
+    d.other ? `*${d.other}* · ${d.what}` : `*${d.what}*`,
     dealCost(d, l),
     [d.renews && `${t.renews}: ${d.renews}`, d.noticeDays != null && t.notice(d.noticeDays)].filter(Boolean).join(" · "),
     d.goal && t.goal[d.goal],
