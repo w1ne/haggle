@@ -151,11 +151,10 @@ const phone: Phone = {
   async callCustomer(to) {
     const brief: Brief = { to, customer: "", job: "", inbound: true, context: await voiceContext(to), memory: await memoryOf(to), language: await lang(to) };
     const p: Placed = { customer: true, report: (t) => void metaSend(digits(to), `I tried to call you: ${t} Reply *call me* to try again.`) };
-    if (PHONE) {
-      await ring(brief, "phone", p);
-      return "Their phone is ringing.";
-    }
-    return viaWhatsapp(brief, p);
+    // WhatsApp first: free, works in any country and shows Pariti's own number. The phone line is the fallback.
+    if (env("META_PHONE_ID")) return viaWhatsapp(brief, p);
+    await ring(brief, "phone", p);
+    return "Their phone is ringing.";
   },
   async callOtherSide(b, report) {
     // A real phone line rings anyone; WhatsApp only people who agreed to be called.
