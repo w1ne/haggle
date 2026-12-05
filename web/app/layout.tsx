@@ -1,10 +1,19 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Fraunces, Geist_Mono, Inter } from "next/font/google";
+import { ClerkProvider } from "@clerk/nextjs";
+import { AccountBar } from "./account-bar";
+import { clerkOn } from "@/lib/clerk";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin", "latin-ext"],
+});
+
+const fraunces = Fraunces({
+  variable: "--font-fraunces",
+  subsets: ["latin", "latin-ext"],
+  style: ["normal", "italic"],
 });
 
 const geistMono = Geist_Mono({
@@ -13,17 +22,32 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Pariti: I want to negotiate",
-  description: "Drop a quote, bill or contract. See what is overpriced, then get better offers.",
+  title: "Pariti: we negotiate your bills down",
+  description:
+    "Send your bill on WhatsApp. Pariti calls your provider and its rivals, and brings back a better price.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${inter.variable} ${fraunces.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {/* Sign-in only when Clerk keys are set; without them the pages are exactly as before. */}
+        {clerkOn() ? (
+          <ClerkProvider
+            appearance={{
+              variables: { colorPrimary: "#d9663f", colorPrimaryForeground: "#faf5ec", colorForeground: "#1f3d36", colorMutedForeground: "#4f625c", colorBackground: "#fffdf8", colorInput: "#fffdf8", colorBorder: "#e3d8c3", fontFamily: "var(--font-inter), system-ui, sans-serif", borderRadius: "1rem" },
+            }}
+          >
+            <AccountBar />
+            {children}
+          </ClerkProvider>
+        ) : (
+          children
+        )}
+      </body>
     </html>
   );
 }

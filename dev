@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Local development in one command.
+#   ./dev setup   install packages and write local settings (asks for GEMINI_API_KEY if it is not set)
+#   ./dev         run the site (http://localhost:3000) and the agent server (http://localhost:8787)
+#   ./dev chat    talk to the agent in this terminal, as if on WhatsApp
+set -euo pipefail
+cd "$(dirname "$0")"
+
+setup() {
+  local key="${GEMINI_API_KEY:-}"
+  [ -z "$key" ] && [ -f voice/.env ] && key=$(grep -s '^GEMINI_API_KEY=' voice/.env | cut -d= -f2- || true)
+  if [ -z "$key" ]; then
+    read -rsp "Gemini API key (free at https://aistudio.google.com/apikey): " key; echo
+  fi
+  local secret="${VOICE_SECRET:-}"
+  [ -z "$secret" ] && secret=$(grep -s '^VOICE_SECRET=' voice/.env | cut -d= -f2- || true)
+  [ -z "$secret" ] && secret=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
+  if [ ! -f voice/.env ]; then
+    cp voice/.env.example voice/.env
+  fi
+  # Keys set in the environment (Codespaces secrets) go into the settings files. Not printed.
+  # WEB_URL and PUBLIC_URL stay local (below). The live WhatsApp number's and phone line's keys only with
+  # DEV_WHATSAPP=1, so a local server does not answer the live number.
+  local k
+  for k in $(grep -oE '^[A-Z_]+=' voice/.env.example | tr -d =); do
+    case "$k" in WEB_URL|PUBLIC_URL) continue ;; META_TOKEN|META_PHONE_ID|SIP_USER|SIP_PASSWORD) [ "${DEV_WHATSAPP:-}" = 1 ] || continue ;; esac
+    if [ -n "${!k:-}" ]; then set_var voice/.env "$k" "${!k}"; fi
+  done
+  set_var voice/.env GEMINI_API_KEY "$key"
+  set_var voice/.env VOICE_SECRET "$secret"
+  set_var voice/.env WEB_URL http://localhost:3000
+  set_var voice/.env PUBLIC_URL http://localhost:8787
+  touch web/.env.local
+  set_var web/.env.local GEMINI_API_KEY "$key"
+  set_var web/.env.local VOICE_URL http://localhost:8787
+  set_var web/.env.local VOICE_SECRET "$secret"
+  # Website sign-in (Clerk): optional. Empty keys mean no sign-in button and no dashboard.
+  for k in NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY; do
+    if [ -n "${!k:-}" ]; then set_var web/.env.local "$k" "${!k}"
+    elif ! grep -q "^$k=" web/.env.local; then set_var web/.env.local "$k" ""; fi
+  done
+  (cd web && npm ci --no-audit --no-fund)
+  (cd voice && npm ci --no-audit --no-fund)
+  echo "Ready. Run ./dev to start, ./dev chat to talk to the agent."
+}
+
+# Replace or add KEY=value in a settings file, without printing it.
+set_var() {
+  local file=$1 k=$2 v=$3
+  grep -v "^$k=" "$file" > "$file.tmp" || true
+  printf '%s=%s\n' "$k" "$v" >> "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+
+case "${1:-run}" in
+  setup) setup ;;
+  chat) [ -f voice/.env ] || setup; cd voice && exec node --env-file=.env chat.ts ;;
+  run)
+    [ -f voice/.env ] || setup
+    exec npx -y concurrently -k -n site,agent -c green,blue "cd web && npm run dev" "cd voice && npm start"
+    ;;
+  *) echo "usage: ./dev [setup|chat]"; exit 1 ;;
+esac

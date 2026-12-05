@@ -13,11 +13,12 @@ const b64 = (bytes: Uint8Array) => {
   return btoa(s);
 };
 
-export default function Talk({ context }: { context: string }) {
+export default function Talk({ context = "" }: { context?: string }) {
   const [state, setState] = useState<"idle" | "starting" | "live">("idle");
   const [lines, setLines] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const stop = useRef<() => void>(() => {});
+  const said = useRef<Line[]>([]); // the conversation so far, for the end of the session
   const [phone, setPhone] = useState("");
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
@@ -44,6 +45,11 @@ export default function Talk({ context }: { context: string }) {
       session?.close();
       session = undefined;
       setState("idle");
+      // The visitor may have given their WhatsApp number: then Pariti keeps the conversation for that chat.
+      const t = said.current.map((l) => `${l.who === "you" ? "Them" : "Pariti"}: ${l.text}`).join("\n");
+      said.current = [];
+      if (/\d|plus|twenty|thirty|harminc|húsz/i.test(t))
+        fetch("/api/talk/end", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transcript: t }) }).catch(() => {});
     };
     stop.current = end;
     try {
@@ -68,11 +74,15 @@ export default function Talk({ context }: { context: string }) {
         playing.push(src);
         src.onended = () => (playing = playing.filter((p) => p !== src));
       };
-      const say = (who: Line["who"], text: string) =>
+      const say = (who: Line["who"], text: string) => {
+        const last = said.current[said.current.length - 1];
+        if (last?.who === who) last.text += text;
+        else said.current.push({ who, text });
         setLines((l) => {
           const last = l[l.length - 1];
           return last?.who === who ? [...l.slice(0, -1), { who, text: last.text + text }] : [...l, { who, text }];
         });
+      };
 
       const ai = new GoogleGenAI({ apiKey: pass.token, httpOptions: { apiVersion: "v1alpha" } });
       session = await ai.live.connect({
@@ -121,44 +131,44 @@ export default function Talk({ context }: { context: string }) {
   return (
     <div className="fixed bottom-5 right-5 z-50 flex max-w-sm flex-col items-end gap-3">
       {state === "live" && lines.length > 0 && (
-        <div className="max-h-72 w-80 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/95 p-4 text-sm leading-relaxed shadow-2xl">
+        <div className="max-h-72 w-80 overflow-y-auto rounded-2xl border-[1.5px] border-line bg-paper p-4 text-sm leading-relaxed text-ink shadow-[0_10px_30px_rgba(31,61,54,0.15)]">
           {lines.slice(-6).map((l, i) => (
-            <p key={i} className={l.who === "you" ? "mt-2 text-zinc-500" : "mt-2 text-zinc-100"}>
+            <p key={i} className={l.who === "you" ? "mt-2 text-muted" : "mt-2 text-ink"}>
               {l.text}
             </p>
           ))}
         </div>
       )}
-      {error && <p className="rounded-xl bg-zinc-950/95 px-3 py-2 text-sm text-rose-400">{error}</p>}
+      {error && <p className="rounded-xl border border-line bg-paper px-3 py-2 text-sm text-rust">{error}</p>}
       {asking && state === "idle" && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
             callMe();
           }}
-          className="flex w-80 flex-col gap-2 rounded-2xl border border-white/10 bg-zinc-950/95 p-4 shadow-2xl"
+          className="flex w-80 flex-col gap-2 rounded-2xl border-[1.5px] border-line bg-paper p-4 text-ink shadow-[0_10px_30px_rgba(31,61,54,0.15)]"
         >
           <input
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="+36 20 123 4567"
             inputMode="tel"
-            className="rounded-xl border border-white/10 bg-transparent px-3 py-2 text-sm outline-none focus:border-lime-300"
+            className="rounded-xl border-[1.5px] border-line bg-transparent px-3 py-2 text-sm outline-none placeholder:text-faint focus:border-ink"
           />
-          <button className="rounded-xl bg-white/10 px-3 py-2 text-sm hover:bg-white/20">Call me</button>
-          {note && <p className="text-sm text-zinc-400">{note}</p>}
+          <button className="min-h-11 rounded-full bg-ink px-3 py-2 text-sm font-semibold text-cream hover:bg-ink-deep">Call me</button>
+          {note && <p className="text-sm text-muted">{note}</p>}
         </form>
       )}
       {state === "idle" && (
-        <button onClick={() => setAsking(!asking)} className="text-sm text-zinc-400 underline-offset-4 hover:underline">
+        <button onClick={() => setAsking(!asking)} className="rounded-full bg-cream/90 px-2 text-sm text-ink underline-offset-4 hover:underline">
           or get a phone call
         </button>
       )}
       <button
         onClick={() => (state === "idle" ? start() : stop.current())}
         disabled={state === "starting"}
-        className={`rounded-full px-5 py-3 text-sm font-medium shadow-2xl transition ${
-          state === "live" ? "bg-rose-500 text-white hover:bg-rose-400" : "bg-lime-300 text-zinc-950 hover:bg-lime-200"
+        className={`min-h-11 rounded-full px-5 py-3 text-sm font-semibold shadow-[0_10px_30px_rgba(31,61,54,0.25)] transition ${
+          state === "live" ? "bg-clay text-cream hover:bg-rust" : "bg-ink text-cream hover:bg-ink-deep"
         }`}
       >
         {state === "idle" ? "Talk to Pariti" : state === "starting" ? "Connecting…" : "End call"}

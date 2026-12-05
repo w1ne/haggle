@@ -1,0 +1,197 @@
+"use client";
+
+// What Pariti keeps about one person, and their settings. Shown on the settings page (WhatsApp link)
+// and on the dashboard (/app, signed in on the website).
+
+import { useState } from "react";
+
+export type Account = {
+  number: string;
+  voices: string[];
+  settings: { voice?: string; language?: string };
+  memory: string[];
+  deals: { id: number; what: string; other?: string; cost?: string; renews?: string; status: string; evidence?: string; next?: string; at?: number }[];
+  chat: { who: "you" | "pariti"; text: string }[];
+  document: string | null;
+  email?: string;
+  checkIn?: number | null;
+  google: string | null;
+  googleConnect: string | null;
+  integrations: { name: string; state: "connected" | "waiting"; detail: string }[];
+  error?: string;
+};
+
+// Shared classes from globals.css.
+const card = "card";
+const h2 = "label";
+
+// `callMe` is given on the dashboard: a button that has Pariti ring the person's linked number.
+export function AccountView({ a, change, justConnected, callMe }: { a: Account; change: (body: object) => Promise<unknown>; justConnected: boolean; callMe?: () => Promise<string> }) {
+  const [saved, setSaved] = useState(false);
+  const [calling, setCalling] = useState("");
+
+  async function setSetting(k: "voice" | "language", v: string) {
+    await change({ settings: { ...a.settings, [k]: v } });
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1500);
+  }
+
+  const select = "field";
+  return (
+    <main className="page">
+      <header className="flex items-baseline justify-between">
+        <h1 className="title">Your Pariti</h1>
+        <span className="text-sm text-muted">{a.number}</span>
+      </header>
+
+      {callMe && (
+        <section className={card}>
+          <div className="flex items-center justify-between gap-4">
+            <p className="text-sm">A three-minute call: Pariti asks what you pay for, and carries on in WhatsApp.</p>
+            <button
+              className="btn shrink-0"
+              disabled={calling === "…"}
+              onClick={async () => {
+                setCalling("…");
+                setCalling(await callMe());
+              }}
+            >
+              Call me now
+            </button>
+          </div>
+          {calling && calling !== "…" && <p className="mt-3 text-sm text-muted">{calling}</p>}
+        </section>
+      )}
+
+      <section className={card}>
+        <div className="flex items-center justify-between">
+          <h2 className={h2}>Voice</h2>
+          {saved && <span className="chip">Saved</span>}
+        </div>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <label className="text-sm">
+            Voice on calls
+            <select className={select} value={a.settings.voice ?? "auto"} onChange={(e) => setSetting("voice", e.target.value)}>
+              {a.voices.map((v) => (
+                <option key={v} value={v}>
+                  {v === "auto" ? "Let Pariti choose" : v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm">
+            Language
+            <select className={select} value={a.settings.language ?? "auto"} onChange={(e) => setSetting("language", e.target.value)}>
+              <option value="auto">From my phone number</option>
+              <option value="Hungarian">Hungarian</option>
+              <option value="English">English</option>
+            </select>
+          </label>
+        </div>
+        <p className="mt-3 text-sm text-muted">Used from your next call.</p>
+      </section>
+
+      <section className={card}>
+        <h2 className={h2}>Connected</h2>
+        {justConnected && a.google && <p className="mt-3 text-sm font-semibold text-clay">Google connected as {a.google}.</p>}
+        <ul className="mt-3 divide-y divide-line">
+          {a.integrations.map((i) => (
+            <li key={i.name} className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-ink">{i.name}</div>
+                <div className="text-sm text-muted">{i.detail}</div>
+              </div>
+              {i.name === "Google" && a.google ? (
+                <button className="danger text-sm underline" onClick={() => change({ disconnectGoogle: true })}>
+                  Disconnect {a.google}
+                </button>
+              ) : i.name === "Google" && a.googleConnect ? (
+                <a className="btn text-sm" href={a.googleConnect}>
+                  Connect Google
+                </a>
+              ) : (
+                <span className={i.state === "connected" ? "chip" : "chip bg-mist text-muted"}>
+                  {i.state === "connected" ? "Connected" : "Waiting"}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+        {a.email && (
+          <p className="mt-3 border-t border-line pt-3 text-sm text-muted">
+            Forward bills and contracts to <span className="select-all font-mono text-ink">{a.email}</span> and Pariti checks them.
+          </p>
+        )}
+      </section>
+
+      <section className={card}>
+        <h2 className={h2}>Your deals</h2>
+        {a.deals.length === 0 && <p className="mt-3 text-sm text-muted">None yet. Tell Pariti what you pay for, or send a contract.</p>}
+        <ul className="mt-3 divide-y divide-line">
+          {a.deals.map((d) => (
+            <li key={d.id} className="py-3">
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="text-ink">
+                  {d.what}
+                  {d.other ? <span className="text-muted"> · {d.other}</span> : null}
+                </span>
+                <span className="flex shrink-0 gap-3 text-sm">
+                  <span className="chip">{d.status.replace(/_/g, " ")}</span>
+                  <button className="danger" onClick={() => change({ forgetDeal: d.id })}>
+                    Remove
+                  </button>
+                </span>
+              </div>
+              <div className="text-sm text-muted">
+                {[d.cost, d.renews && `renews ${d.renews}`].filter(Boolean).join(" · ")}
+              </div>
+              {d.at && (
+                <div className="mt-1 text-sm text-muted">
+                  Next: {d.next} ({new Date(d.at).toLocaleString()})
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+        {a.checkIn && <p className="mt-3 text-sm text-muted">Weekly check-in on WhatsApp: next on {new Date(a.checkIn).toLocaleDateString()}.</p>}
+      </section>
+
+      <section className={card}>
+        <h2 className={h2}>What Pariti remembers</h2>
+        {a.memory.length === 0 && <p className="mt-3 text-sm text-muted">Nothing yet.</p>}
+        <ul className="mt-3 space-y-2">
+          {a.memory.map((m, i) => (
+            <li key={i} className="flex items-start justify-between gap-4">
+              <span>{m}</span>
+              <button className="danger shrink-0 text-sm" onClick={() => change({ forget: i })}>
+                Forget
+              </button>
+            </li>
+          ))}
+        </ul>
+        {a.document && <p className="mt-4 text-sm text-muted">Current document: {a.document}</p>}
+      </section>
+
+      <section className={card}>
+        <h2 className={h2}>Conversation</h2>
+        {a.chat.length === 0 && <p className="mt-3 text-sm text-muted">No messages yet.</p>}
+        <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
+          {a.chat.map((m, i) => (
+            <div key={i} className={m.who === "you" ? "ml-10 rounded-xl bg-bubble p-3" : "mr-10 rounded-xl border border-line bg-cream p-3"}>
+              <p className="whitespace-pre-wrap text-sm">{m.text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <button
+        className="danger text-sm underline"
+        onClick={() => {
+          if (confirm("Delete your conversation, memory and settings? This cannot be undone.")) change({ erase: true });
+        }}
+      >
+        Delete everything Pariti keeps about me
+      </button>
+    </main>
+  );
+}

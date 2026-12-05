@@ -1,12 +1,47 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+  --font-serif: var(--font-fraunces), Georgia, serif;
   --font-mono: var(--font-geist-mono);
 }
 
+/* The landing page palette. */
+@theme {
+  --color-cream: #faf5ec;
+  --color-paper: #fffdf8;
+  --color-wheat: #ede3cf;
+  --color-sand: #f6e3b0;
+  --color-line: #e3d8c3;
+  --color-ink: #1f3d36;
+  --color-ink-deep: #14221e;
+  --color-muted: #4f625c;
+  --color-faint: #6b7a75;
+  --color-clay: #d9663f;
+  --color-rust: #a94a27;
+  --color-gold: #e9b44c;
+  --color-mist: #e8e1d0;
+  --color-bubble: #d9f2d0;
+  --color-link: #0b5e78;
+}
+
+/* Every page uses the landing page's look: cream paper, ink text, clay buttons. */
 body {
-  background: #09090b;
-  color: #fafafa;
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  background: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+/* Shared pieces for the app's pages (dashboard, settings, sign-in, privacy). */
+@layer components {
+  .page { @apply mx-auto max-w-2xl space-y-6 px-6 py-12 text-ink; }
+  .title { @apply font-serif text-3xl font-medium text-ink; }
+  .label { @apply text-sm font-semibold uppercase tracking-wider text-muted; }
+  .card { @apply rounded-2xl border border-line bg-paper p-5; }
+  .btn { @apply inline-block min-h-11 rounded-full bg-clay px-5 py-2.5 font-semibold text-cream transition hover:bg-rust disabled:opacity-50; }
+  .btn-quiet { @apply inline-block min-h-11 rounded-full border-[1.5px] border-clay px-5 py-2 font-semibold text-clay transition hover:bg-sand/40; }
+  .chip { @apply inline-block rounded-full bg-sand px-2.5 py-0.5 text-xs font-semibold text-ink; }
+  .link { @apply text-muted underline-offset-4 hover:text-ink hover:underline; }
+  .danger { @apply text-faint hover:text-rust; }
+  .field { @apply mt-2 w-full rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-ink outline-none focus:border-ink; }
 }

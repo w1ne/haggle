@@ -1,11 +1,12 @@
 # The always-on agent: chat server and voice agent, on a server with a public address.
 #   docker compose up -d                    # images built by GitHub Actions from main
+#   TAG=dev in .env                          # the test copy: images built from the dev branch
 #   docker compose up -d --build            # or build here
 #   docker compose --profile caddy up -d    # also serve HTTPS (needs PUBLIC_HOST in .env and free ports 80/443)
 # Host networking: the voice agent sends call audio over UDP straight to WhatsApp.
 services:
   server:
-    image: ghcr.io/w1ne/pariti-server:latest
+    image: ghcr.io/w1ne/pariti-server:${TAG:-latest}
     build: { context: .., dockerfile: voice/Dockerfile }
     env_file: .env
     network_mode: host
@@ -13,7 +14,7 @@ services:
     mem_limit: 1g
     volumes: [chats:/app/voice/.data]
   agent:
-    image: ghcr.io/w1ne/pariti-agent:latest
+    image: ghcr.io/w1ne/pariti-agent:${TAG:-latest}
     build: ./agent
     env_file: .env
     network_mode: host

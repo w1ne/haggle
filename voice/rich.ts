@@ -20,7 +20,11 @@
 // buttons as their own message. Where pictures cannot be sent, the buttons message carries the full text.
 
 import { randomBytes } from "node:crypto";
-import type { Deal, Send } from "./whatsapp.ts";
+import { createTool } from "@mastra/core/tools";
+import type { RequestContext } from "@mastra/core/request-context";
+import { z } from "zod";
+import * as A from "./agent.ts"; // used inside functions only: agent.ts imports this file too
+import type { Deal, Phone, Send } from "./agent.ts";
 import { cardUrl, type Card, type Offer as CardOffer } from "../web/lib/cards.ts";
 
 export type Lang = "Hungarian" | "English";
@@ -57,6 +61,8 @@ export const cut = (s: string, n: number) => {
 };
 
 // The person's language: their choice on the settings page, else Hungarian for +36 numbers.
+// Their chosen language, read from their settings.
+export const langFor = async (from: string) => langOf(from, (await A.meta(from)).settings?.language);
 export const langOf = (from: string, chosen?: string): Lang =>
   chosen === "Hungarian" || chosen === "English" ? chosen : from.replace(/\D/g, "").startsWith("36") ? "Hungarian" : "English";
 
@@ -86,12 +92,15 @@ const T = {
     chose: (l: string) => `Noted: you picked *${l}*. Nothing is accepted yet: I'll write it up for you to approve.`,
     declined: "Noted: you declined both. Nothing was sent to them.",
     replyNumber: "Reply with a number.",
+    demoOn: "DEMO DATA: I added five demo deals to your list, clearly marked. Write *demo off* to remove only them.",
+    demoOff: "The demo deals are gone. Your own deals are untouched.",
     demo: "DEMO DATA",
     perMonth: "a month",
     perYear: "a year",
     renews: "renews",
     notice: (n: number) => `${n} days' notice`,
     status: "Status",
+    statuses: { found: "not started", checking: "checking", waiting_for_them: "waiting for their answer", negotiating: "negotiating", agreed: "agreed", no_deal: "no deal", dropped: "dropped" } as Record<string, string>,
     goal: { negotiate: "Goal: a lower price", renew_if: "Goal: renew only at a good price", renew: "Goal: renew", cancel: "Goal: cancel", remind: "Goal: a reminder in time" } as Record<string, string>,
     maxPrice: "Most you want to pay",
     saves: (s: string) => `saves ${s}`,
@@ -127,8 +136,6 @@ const T = {
     noLock: "no commitment",
     lockShort: (m: number) => `${m}-month commitment`,
     tempShort: "temporary price",
-    agreedStatus: "agreed",
-    pickedStatus: (l: string) => `chose: ${l}`,
     doneText: (o: string) => `Done: you have a new price with ${o}. Keep their written confirmation.`,
   },
   Hungarian: {
@@ -156,12 +163,15 @@ const T = {
     chose: (l: string) => `Rendben: a(z) *${l}* lehetőséget választottad. Még semmi nincs elfogadva: megírom, és jóváhagyásra elküldöm.`,
     declined: "Rendben: egyiket sem kéred. Nekik semmi nem ment el.",
     replyNumber: "Válaszolj egy számmal.",
+    demoOn: "DEMÓ ADAT: öt demó szerződést tettem a listádra, jól láthatóan jelölve. Írd be: *demo off*, és csak azokat törlöm.",
+    demoOff: "A demó szerződések törölve. A saját szerződéseidhez nem nyúltam.",
     demo: "DEMÓ ADAT",
     perMonth: "havonta",
     perYear: "évente",
     renews: "megújul",
     notice: (n: number) => `${n} nap felmondási idő`,
     status: "Állapot",
+    statuses: { found: "még nem kezdtük", checking: "ellenőrzöm", waiting_for_them: "válaszra vár", negotiating: "tárgyalás alatt", agreed: "megállapodva", no_deal: "nem sikerült", dropped: "elengedve" } as Record<string, string>,
     goal: { negotiate: "Cél: alacsonyabb ár", renew_if: "Cél: csak jó áron hosszabbítani", renew: "Cél: hosszabbítás", cancel: "Cél: lemondás", remind: "Cél: időben szólni" } as Record<string, string>,
     maxPrice: "Legfeljebb ennyit fizetnél",
     saves: (s: string) => `${s} megtakarítás`,
@@ -197,12 +207,11 @@ const T = {
     noLock: "nincs hűségidő",
     lockShort: (m: number) => `${m} hónap hűségidő`,
     tempShort: "ideiglenes ár",
-    agreedStatus: "megállapodva",
-    pickedStatus: (l: string) => `választott: ${l}`,
     doneText: (o: string) => `Kész: új árad van itt: ${o}. Őrizd meg az írásos visszaigazolást.`,
   },
 };
 export const text = (l: Lang) => T[l];
+const statusText = (d: Deal, l: Lang) => T[l].statuses[d.status] ?? d.status;
 
 // --- Money: formatting and arithmetic in code. The model never adds up. ---
 export function price(n: number, currency = "HUF", l: Lang = "English") {
@@ -314,7 +323,7 @@ export function dealsList(deals: Deal[], l: Lang, question?: string): Rich | str
         rows: shown.map((d) => ({
           id: `d:${d.id}`,
           title: d.other ? `${d.other} ${d.what}` : d.what,
-          description: demoMark(d, l) + [dealCost(d, l), d.status].filter(Boolean).join(" · "),
+          description: demoMark(d, l) + [dealCost(d, l), statusText(d, l)].filter(Boolean).join(" · "),
         })),
       },
     ],
@@ -329,8 +338,7 @@ export function dealCard(d: Deal, l: Lang): Rich {
     [d.renews && `${t.renews}: ${d.renews}`, d.noticeDays != null && t.notice(d.noticeDays)].filter(Boolean).join(" · "),
     d.goal && t.goal[d.goal],
     d.maxPrice != null && `${t.maxPrice}: ${price(d.maxPrice, d.currency, l)}`,
-    `${t.status}: ${d.status}`,
-    d.next && `→ ${d.next}`,
+    `${t.status}: ${statusText(d, l)}`,
   ];
   return {
     kind: "buttons",
@@ -350,10 +358,11 @@ const cardLang = (l: Lang) => (l === "Hungarian" ? "hu" : "en") as "hu" | "en";
 const isoDay = (s?: string) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined);
 const base = (d: Deal, l: Lang) => ({ lang: cardLang(l), demo: !!d.demo, other: d.other ?? d.what, what: d.what, currency: d.currency ?? "HUF", period: d.period });
 
-export function dealPicture(d: Deal, l: Lang): Card {
+// next: the deal's planned follow-up, if there is one.
+export function dealPicture(d: Deal, l: Lang, next?: { why: string; at: number }): Card {
   return {
     kind: "deal", ...base(d, l), amount: d.amount, renews: d.renews, renewsOn: isoDay(d.renews), noticeDays: d.noticeDays,
-    goal: d.goal, maxPrice: d.maxPrice, status: d.status, next: d.next ? { text: cut(d.next, 80), at: d.at } : undefined,
+    goal: d.goal, maxPrice: d.maxPrice, status: statusText(d, l), next: next ? { text: cut(next.why, 80), at: next.at } : undefined,
   };
 }
 
@@ -363,7 +372,9 @@ export async function sendCard(to: string, card: Card, send: Send) {
   const secret = process.env.VOICE_SECRET;
   if (!send.image || !secret) return false;
   try {
-    const res = await fetch(await cardUrl(process.env.WEB_URL ?? "https://pariti.co", card, secret));
+    // The site that draws cards: WEB_URL, else APP_URL (dev: https://dev.pariti.co), else production.
+    const site = process.env.WEB_URL || process.env.APP_URL || "https://pariti.co";
+    const res = await fetch(await cardUrl(site, card, secret));
     if (!res.ok) throw new Error(`card ${card.kind}: ${res.status} ${(await res.text()).slice(0, 120)}`);
     await send.image(to, new Uint8Array(await res.arrayBuffer()));
     return true;
@@ -466,37 +477,44 @@ async function towardsCall(d: Deal, c: TapCtx) {
     c.state.awaiting = { deal: d.id, field: "phone", at: Date.now() };
     return void (await c.send(c.from, t.askPhone(d.other ?? d.what)));
   }
-  if (!c.state.name) {
+  if (!c.name) {
     c.state.awaiting = { deal: d.id, field: "name", at: Date.now() };
     return void (await c.send(c.from, t.askName));
   }
   const cost = dealCost(d, c.lang) || "?";
   const max = d.maxPrice != null ? price(d.maxPrice, d.currency, c.lang) : undefined;
   if (d.amount != null)
-    await sendCard(c.from, { kind: "plan", ...base(d, c.lang), amount: d.amount, walkAway: d.maxPrice, channel: "call", steps: d.goal === "cancel" ? t.cancelSteps(d.other ?? d.what, c.state.name) : t.planSteps(d.other ?? d.what, c.state.name, cost, max) }, c.send);
-  await sendRich(c.from, callCard(c.state, c.lang, d, c.state.name), c.send, c.state, c.lang);
+    await sendCard(c.from, { kind: "plan", ...base(d, c.lang), amount: d.amount, walkAway: d.maxPrice, channel: "call", steps: d.goal === "cancel" ? t.cancelSteps(d.other ?? d.what, c.name) : t.planSteps(d.other ?? d.what, c.name, cost, max) }, c.send);
+  await sendRich(c.from, callCard(c.state, c.lang, d, c.name), c.send, c.state, c.lang);
 }
 
 // The result of a call Pariti made. Two or more offers: the offers card and a choice. Otherwise the summary, as before.
+// Offers come in the negotiator's shape (voice/negotiator.ts NEGOTIATION_OUTCOME): plan, monthly_price, currency,
+// loyalty_months, price_after_discount + discount_months (a starting discount), one_time_cost, changes.
 export async function callResult(d: Deal, text: string, outcome: any, c: TapCtx) {
   const t = T[c.lang];
   const raw: any[] = Array.isArray(outcome?.offers) ? outcome.offers : [];
   const offers: OfferIn[] = raw
-    .filter((o) => Number.isFinite(Number(o?.price)) && Number(o.price) > 0)
+    .filter((o) => Number.isFinite(Number(o?.monthly_price)) && Number(o.monthly_price) > 0)
     .filter((o) => !o.currency || !d.currency || String(o.currency).toUpperCase() === d.currency) // other currencies cannot be compared
     .slice(0, 3)
     .map((o) => {
-      const lock = Number(o.lock_in_months) > 0 ? Number(o.lock_in_months) : null;
-      const terms = lock ? t.lockShort(lock) : o.permanent === false ? t.tempShort : t.noLock;
-      // Title from what they said ("Same 20 GB, cancel any time" → "Same 20 GB"); the rest stays as detail.
-      const [head, ...rest] = String(o.note ?? "").split(/,\s*/);
-      return { amount: Number(o.price), lockInMonths: lock, permanent: o.permanent !== false, label: head.trim() || cap(terms), terms, detail: rest.join(", ") || undefined };
-    })
-    // The card and the text show each offer's terms (commitment, temporary) on their own line.
-    .map(({ terms: _, ...o }) => ({ ...o, label: cut(o.label, 24) }));
+      const lock = Number(o.loyalty_months) > 0 ? Number(o.loyalty_months) : null;
+      // A starting discount that ends: the price is temporary, and what it goes back to is in the detail.
+      const temporary = Number(o.discount_months) > 0 && Number.isFinite(Number(o.price_after_discount)) && Number(o.price_after_discount) !== Number(o.monthly_price);
+      const after = temporary ? (c.lang === "Hungarian" ? `${o.discount_months} hónapig, utána ${price(Number(o.price_after_discount), d.currency, c.lang)}` : `for ${o.discount_months} months, then ${price(Number(o.price_after_discount), d.currency, c.lang)}`) : "";
+      const once = Number(o.one_time_cost) > 0 ? (c.lang === "Hungarian" ? `egyszeri ${price(Number(o.one_time_cost), d.currency, c.lang)}` : `${price(Number(o.one_time_cost), d.currency, c.lang)} one-time`) : "";
+      return {
+        amount: Number(o.monthly_price),
+        lockInMonths: lock,
+        permanent: !temporary,
+        label: cut(String(o.plan ?? "").trim() || cap(lock ? t.lockShort(lock) : temporary ? t.tempShort : t.noLock), 24),
+        detail: [after, once, o.changes ? String(o.changes) : ""].filter(Boolean).join(" · ").slice(0, 80) || undefined,
+      };
+    });
   if (offers.length < 2) return void (await c.send(c.from, text));
   await c.send(c.from, `${t.callEnded} ${outcome?.summary ?? ""}`.trim());
-  c.setDeal(d.id, { status: c.lang === "Hungarian" ? `${offers.length} ajánlat` : `${offers.length} offers` });
+  await c.setDeal(d.id, { status: "negotiating" });
   await showOffers(c, d, t.offersAsk(d.other ?? d.what), offers);
 }
 
@@ -561,10 +579,11 @@ export async function answer(body: string, c: TapCtx): Promise<boolean> {
       return false;
     }
     const shown = body.trim().startsWith("+") ? body.trim().replace(/\s+/g, " ") : n; // as they typed it; callers strip to digits
-    c.setDeal(d.id, { otherPhone: shown });
+    await c.setDeal(d.id, { otherPhone: shown });
     d.otherPhone = shown;
   } else {
-    c.state.name = body.trim().slice(0, 80);
+    c.name = body.trim().slice(0, 80);
+    await c.setName(c.name);
   }
   c.state.awaiting = undefined;
   await towardsCall(d, c);
@@ -603,10 +622,13 @@ export type TapCtx = {
   state: RichState;
   deals: Deal[];
   send: Send;
-  setDeal(id: number, patch: Partial<Deal>): void;
+  setDeal(id: number, patch: Partial<Deal>): Promise<void>;
+  name?: string; // their name, for "calling on behalf of"
+  setName(name: string): Promise<void>;
   agent(note: string): Promise<unknown>; // wake the agent with a note, if it is free
   // The existing call_other_side path (Phone.callOtherSide in whatsapp.ts); absent where calls are not possible.
   call?: (brief: { to: string; customer: string; job: string; asks: string[] }, report: (text: string, outcome?: any) => void) => Promise<string>;
+  phone?: Phone;
 };
 
 // A tap that code answers by itself. Returns the note for the agent when the agent should take over,
@@ -620,7 +642,8 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     const d = deal(a);
     if (!d) return void (await c.send(c.from, t.expired)), true;
     const card = dealCard(d, c.lang);
-    const pictured = await sendCard(c.from, dealPicture(d, c.lang), c.send);
+    const next = (await A.pending(c.from).catch(() => [])).find((f) => f.dealId === d.id);
+    const pictured = await sendCard(c.from, dealPicture(d, c.lang, next), c.send);
     // With the picture above, the buttons need only a line; without it, the full text.
     await sendRich(c.from, pictured && card.kind === "buttons" ? { ...card, header: undefined, body: `*${d.other ?? d.what}* · ${d.what}\n${t.whatNow}` } : card, c.send, c.state, c.lang);
     return true;
@@ -651,14 +674,15 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
       if (d && acc && acc.deal === d.id && Date.now() - acc.at < DAY) {
         // They picked an offer the other side made, and approved saying yes to it: now it is agreed.
         c.state.accepting = undefined;
-        c.setDeal(d.id, { status: t.agreedStatus, agreedAt: Date.now(), ...(acc.amount != null ? { newAmount: acc.amount } : {}), next: undefined, at: undefined });
+        // "agreed" needs the other side's words: the offer they made, which the person has now said yes to.
+        await c.setDeal(d.id, { status: "agreed", agreedAt: Date.now(), evidence: cut(`${d.other ?? "They"} offered ${acc.label}; the person approved saying yes: ${p.text}`, 500), ...(acc.amount != null ? { newAmount: acc.amount } : {}) });
         Object.assign(d, { agreedAt: Date.now(), ...(acc.amount != null ? { newAmount: acc.amount } : {}) });
         await sendDone(c.from, d, c.lang, c.send);
         await c.send(c.from, t.doneText(d.other ?? d.what));
         await c.agent(`[They approved accepting ${acc.label} for deal #${d.id}; the deal is now agreed and they have the Done card. Plan a follow_up to check the next bill shows the new price. Do not state amounts.]`);
         return true;
       }
-      if (p.deal) c.setDeal(p.deal, { status: c.lang === "Hungarian" ? "üzenet jóváhagyva, te küldöd el" : "message approved, you send it" });
+      if (p.deal) await c.setDeal(p.deal, { status: "waiting_for_them" });
       await c.agent(`[They approved draft v${p.version}${p.deal ? ` for deal #${p.deal}` : ""} and it is in their chat to forward. Plan a follow_up to check for an answer. Do not repeat the message.]`);
       return true;
     }
@@ -679,13 +703,13 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
     if (!callAllowed(c.from)) return void (await c.send(c.from, t.tooManyCalls)), true;
     const brief = callBrief(d, c.lang);
     await c.send(c.from, t.calling(d.other ?? d.what));
-    // No time on it: a time would wake the follow-up timer. The card shows it as the next action.
-    c.setDeal(d.id, { status: c.lang === "Hungarian" ? "hívás jóváhagyva" : "call approved", next: c.lang === "Hungarian" ? `a Pariti hívja: ${d.other ?? d.what}` : `Pariti calls ${d.other ?? d.what}` });
+    await c.setDeal(d.id, { status: "negotiating" });
     let result: string;
     try {
       // Its result comes back later: with several offers, as the offers card and a choice.
+      // The result comes much later: it works on fresh state from storage, not on this tap's.
       result = await c.call({ to, customer: p.customer, job: brief.job, asks: brief.asks }, (text, outcome) =>
-        void callResult(d, text, outcome, c).catch((e) => console.error("call result:", e)),
+        void reportedCall(c.from, d.id, text, outcome, c.send, c.phone).catch((e) => console.error("call result:", e)),
       );
     } catch (e) {
       await c.send(c.from, t.callFailed(e instanceof Error ? e.message : "unknown error"));
@@ -701,7 +725,7 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
   // An offer choice
   if (b === "no") {
     await c.send(c.from, t.declined);
-    if (p.deal) c.setDeal(p.deal, { status: c.lang === "Hungarian" ? "ajánlatok elutasítva" : "declined both offers" });
+    if (p.deal) await c.setDeal(p.deal, { status: "negotiating" });
     await c.agent(`[They declined both offers${p.deal ? ` for deal #${p.deal}` : ""}. Ask briefly what they want instead.]`);
     return true;
   }
@@ -712,64 +736,65 @@ export async function tap(id: string, c: TapCtx): Promise<boolean | string> {
   await c.send(c.from, t.chose(name));
   // Not agreed yet: their approval of the message saying yes makes it agreed (see the draft "ok" above).
   if (p.deal) {
-    c.setDeal(p.deal, { status: t.pickedStatus(name) });
+    await c.setDeal(p.deal, { status: "negotiating" });
     c.state.accepting = { deal: p.deal, amount: o.amount, label: name, at: Date.now() };
   }
   await c.agent(`[They picked offer ${name}${o.detail ? ` (${o.detail})` : ""}${p.deal ? ` for deal #${p.deal}` : ""}. Write the short message to ${d?.other ?? "the other side"} accepting exactly this offer, in their language, and show it with approve_draft. Nothing is accepted until they approve.]`);
   return true;
 }
 
-// --- Agent tools ---
+// --- Agent tools (Mastra). Each run carries who it is for in its request context, as in agent.ts. ---
 
-export const RICH_TOOLS = [
-  {
-    name: "show_deals",
+type Who = { from: string; send: Send; phone?: Phone };
+async function toolRun(c: { requestContext?: RequestContext }, name: string, a: any) {
+  const { from, send } = c.requestContext!.get("who") as Who;
+  const m = await A.meta(from);
+  const state: RichState = m.rich ?? {};
+  const out = await richAct(name, a, { from, lang: langOf(from, m.settings?.language), state, deals: await A.dealsOf(from), send });
+  await A.setMeta(from, { rich: state });
+  return out ?? "FAILED: unknown tool.";
+}
+export const RICH_TOOLS = {
+  show_deals: createTool({
+    id: "show_deals",
     description: "Show the person their deals as a list they can tap. Use it when they ask about their deals, or to ask which one to work on next (pass the question).",
-    input_schema: { type: "object", properties: { question: { type: "string", description: "Optional question above the list, e.g. 'Which one should I negotiate first?'" } } },
-  },
-  {
-    name: "approve_draft",
+    inputSchema: z.object({ question: z.string().optional().describe("Optional question above the list, e.g. 'Which one should I negotiate first?'") }),
+    execute: async (a, c) => toolRun(c, "show_deals", a),
+  }),
+  approve_draft: createTool({
+    id: "approve_draft",
     description:
       "Show a message for the other side with Approve / Edit / Cancel buttons. Use it for every message meant for the other side: it only reaches them after the person taps Approve. Write the full text, in the language the other side uses.",
-    input_schema: {
-      type: "object",
-      properties: {
-        deal_id: { type: "number" },
-        text: { type: "string", description: "The whole message, ready to send, in the other side's language." },
-        translation: { type: "string", description: "Required when the message is not in the person's own chat language: a translation for them to read. Shown under the draft, never sent." },
-      },
-      required: ["text"],
-    },
-  },
-  {
-    name: "offer_choice",
+    inputSchema: z.object({
+      deal_id: z.number().optional(),
+      text: z.string().describe("The whole message, ready to send, in the other side's language."),
+      translation: z.string().optional().describe("Required when the message is not in the person's own chat language: a translation for them to read. Shown under the draft, never sent."),
+    }),
+    execute: async (a, c) => toolRun(c, "approve_draft", a),
+  }),
+  offer_choice: createTool({
+    id: "offer_choice",
     description:
-      "Put two offers side by side with buttons A, B and Decline, when the other side offered options or you found two alternatives. Give amounts only from the other side's message or a tool result; the differences are worked out in code.",
-    input_schema: {
-      type: "object",
-      properties: {
-        deal_id: { type: "number" },
-        question: { type: "string" },
-        offers: {
-          type: "array",
-          maxItems: 3,
-          items: {
-            type: "object",
-            properties: {
-              label: { type: "string", description: "Up to 15 characters" },
-              detail: { type: "string" },
-              amount: { type: "number", description: "Price per period, same currency and period as the deal" },
-              lock_in_months: { type: "number", description: "Months they must stay; 0 if none" },
-              permanent: { type: "boolean", description: "false if the price is only for a while" },
-            },
-            required: ["label"],
-          },
-        },
-      },
-      required: ["question", "offers"],
-    },
-  },
-];
+      "Put two or three offers side by side with buttons A, B and Decline, when the other side offered options or you found alternatives. Give amounts only from the other side's message or a tool result; the differences are worked out in code.",
+    inputSchema: z.object({
+      deal_id: z.number().optional(),
+      question: z.string(),
+      offers: z
+        .array(
+          z.object({
+            label: z.string().describe("Up to 15 characters"),
+            detail: z.string().optional(),
+            amount: z.number().optional().describe("Price per period, same currency and period as the deal"),
+            lock_in_months: z.number().optional().describe("Months they must stay; 0 if none"),
+            permanent: z.boolean().optional().describe("false if the price is only for a while"),
+          }),
+        )
+        .min(1)
+        .max(3),
+    }),
+    execute: async (a, c) => toolRun(c, "offer_choice", a),
+  }),
+};
 
 // Runs one of the tools above. undefined: not one of ours.
 export async function richAct(name: string, a: any, c: { from: string; lang: Lang; state: RichState; deals: Deal[]; send: Send }) {
@@ -816,3 +841,116 @@ export const RICH_PROMPT = `Buttons and lists: show_deals shows their deals as a
 
 // Typed commands that show the deals list.
 export const DEALS_COMMAND = /^(my deals|deals|my contracts|szerződéseim|szerződések|előfizetéseim)[.!]?$/i;
+
+// --- Demo deals: "demo" loads five clearly labelled DEMO deals into the person's own list, "demo off" removes only them.
+// Only with DEMO_COMMAND=1 (the dev server), so testers have deals to show without real contracts.
+export const DEMO_DEALS: Omit<Deal, "id">[] = [
+  { demo: true, what: "mobile plan 20 GB", other: "Yettel", cost: "9 990 Ft a month", amount: 9990, currency: "HUF", period: "month", status: "found", goal: "negotiate" },
+  { demo: true, what: "home internet", other: "Telekom", cost: "12 990 Ft a month", amount: 12990, currency: "HUF", period: "month", renews: "March 2027 (loyalty ends)", status: "found", goal: "remind" },
+  { demo: true, what: "team plan", other: "n8n", cost: "€50 a month", amount: 50, currency: "EUR", period: "month", renews: "2026-12-28", noticeDays: 14, maxPrice: 40, status: "found", goal: "renew_if", otherEmail: "billing@n8n.example" },
+  { demo: true, what: "subscription", other: "Make.com", cost: "$29 a month", amount: 29, currency: "USD", period: "month", status: "found", goal: "cancel" },
+  { demo: true, what: "freelance retainer (income)", other: "Client (demo)", cost: "400 000 Ft a month", amount: 400000, currency: "HUF", period: "month", status: "found", goal: "negotiate" },
+];
+export const DEMO_COMMAND = /^demo( off| ki)?[.!]?$/i;
+export async function loadDemo(from: string) {
+  const deals = (await A.dealsOf(from)).filter((d) => !d.demo);
+  let id = Math.max(0, ...deals.map((d) => d.id));
+  await A.saveDeals(from, [...deals, ...DEMO_DEALS.map((d) => ({ ...d, id: ++id }))]);
+}
+export async function removeDemo(from: string) {
+  for (const d of await A.dealsOf(from)) if (d.demo) await A.changeAccount(from, { forgetDeal: d.id }); // also cancels its follow-ups
+}
+
+// The state, deals and helpers for one person, read fresh from storage. save() writes the state back.
+async function context(from: string, send: Send, phone?: Phone, profileName = "") {
+  const m = await A.meta(from);
+  const state: RichState = m.rich ?? {};
+  const lang = langOf(from, m.settings?.language);
+  const prof = await A.profile(from);
+  let ran = false;
+  const save = () => A.setMeta(from, { rich: state });
+  const ctx: TapCtx = {
+    from, lang, state, send, phone,
+    deals: prof.deals ?? [],
+    name: prof.name ?? state.name ?? (profileName || undefined),
+    setName: async (n) => void (state.name = n),
+    setDeal: async (id, patch) => {
+      const all = await A.dealsOf(from);
+      const d = all.find((x) => x.id === id);
+      if (!d) return;
+      Object.assign(d, patch);
+      await A.saveDeals(from, all);
+      Object.assign(ctx.deals.find((x) => x.id === id) ?? {}, patch);
+    },
+    // The agent's word after a tap is extra: state saved first, and a model failure leaves the tap's work standing.
+    agent: async (note) => {
+      await save();
+      ran = true;
+      if (A.busy(from)) return;
+      await A.turn(from, note, send, phone).catch((e) => console.error("agent after tap:", e instanceof Error ? e.message : e));
+    },
+    call: phone && ((b, report) => phone.callOtherSide(b, report)),
+  };
+  return { ctx, state, lang, save, ran: () => ran };
+}
+
+// A call Pariti placed for a deal has ended (server.ts report): its offers become a choice.
+export async function reportedCall(from: string, dealId: number, text: string, outcome: any, send: Send, phone?: Phone) {
+  const { ctx, save, ran } = await context(from, send, phone);
+  const d = ctx.deals.find((x) => x.id === dealId);
+  if (!d) return void (await send(from, text));
+  await callResult(d, text, outcome, ctx);
+  if (!ran()) await save();
+}
+
+// --- Before the agent: called by whatsapp.ts for every incoming message. ---
+// true: handled here. A string: what the agent should read instead of the message. undefined: carry on as usual.
+export async function first(p: Record<string, string>, send: Send, phone?: Phone): Promise<true | string | undefined> {
+  const from = p.From;
+  const body = (p.Body ?? "").trim();
+  const media = Number(p.NumMedia ?? 0) > 0;
+  const peek: RichState = (await A.meta(from)).rich ?? {};
+  const reply = p.Reply ?? (media ? undefined : numbered(peek, body));
+  const demo = process.env.DEMO_COMMAND === "1" && DEMO_COMMAND.test(body);
+  if (!reply && !demo && !DEALS_COMMAND.test(body) && !peek.editing && !peek.awaiting) return undefined; // nothing for us
+  await A.setMeta(from, { lastHeard: Date.now() });
+  const { ctx, lang, save, ran } = await context(from, send, phone, p.ProfileName);
+  let state = ctx.state;
+  const t = T[lang];
+  if (demo) {
+    const off = /off|ki/i.test(body);
+    await (off ? removeDemo(from) : loadDemo(from));
+    await send(from, off ? t.demoOff : t.demoOn);
+    if (!off) await richAct("show_deals", {}, { from, lang, state, deals: await A.dealsOf(from), send });
+    await save();
+    return true;
+  }
+  if (reply) {
+    const r = await tap(reply, ctx);
+    if (!ran()) await save();
+    if (r === true) return true;
+    if (typeof r === "string") return r;
+    return `[Tapped “${body}”]`;
+  }
+  if (DEALS_COMMAND.test(body)) {
+    await richAct("show_deals", {}, { from, lang, state, deals: ctx.deals, send });
+    await save();
+    return true;
+  }
+  if (!media && (await answer(body, ctx))) {
+    if (!ran()) await save();
+    return true;
+  }
+  if (state.editing && body && !media) {
+    // Their change after Edit is never dropped: wait for the agent to finish, then take it from fresh state.
+    for (const t0 = Date.now(); A.busy(from) && Date.now() - t0 < 90_000; ) await new Promise((r) => setTimeout(r, 300));
+    state = (await A.meta(from)).rich ?? {};
+    const e = state.editing;
+    if (!e) return undefined;
+    state.editing = undefined;
+    await A.setMeta(from, { rich: state });
+    return editNote(e, body);
+  }
+  await save(); // a question code asked may have been dropped (they wrote about something else)
+  return undefined;
+}

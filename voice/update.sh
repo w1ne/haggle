@@ -4,9 +4,10 @@ set -e
 cd "$(dirname "$0")/.."
 git pull -q --ff-only
 cd voice
+TAG=$(grep -s "^TAG=" .env | cut -d= -f2); TAG=${TAG:-latest}
 docker compose pull -q server agent
 for s in server agent; do
   running=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q "$s")" 2>/dev/null || true)
-  latest=$(docker image inspect -f '{{.Id}}' "ghcr.io/w1ne/pariti-$s:latest")
+  latest=$(docker image inspect -f '{{.Id}}' "ghcr.io/w1ne/pariti-$s:$TAG")
   [ "$running" = "$latest" ] || docker compose up -d --no-deps --force-recreate "$s"
 done

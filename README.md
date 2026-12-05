@@ -61,64 +61,77 @@ Measure verified savings against a comparable original offer, net of added charg
 flowchart LR
   user([Customer])
   subgraph Cloudflare
-    web[web/ Next.js site<br/>document check, reply review,<br/>Talk to Pariti]
+    web[web/ Next.js site<br/>landing page,<br/>document and reply routes]
   end
   subgraph Server[Always-on server, Docker]
-    srv[voice/server.ts<br/>chat agent, memory, tools]
+    srv[voice/server.ts + agent.ts<br/>Mastra agent, memory,<br/>tools, follow-ups]
     bot[voice/agent/bot.py<br/>Pipecat voice agent]
   end
   meta[Meta WhatsApp Cloud API]
-  twilio[Twilio phone line]
-  bridge[bridge/ pariti-bridge<br/>Rust phone bridge,<br/>not deployed yet]
+  sip[Zadarma SIP phone line]
+  mail[Cloudflare Email Routing<br/>bills+id@pariti.co]
   flash[Gemini Flash<br/>text, search, documents]
   live[Gemini Live<br/>speech]
 
   user -- browser --> web
   user -- WhatsApp chat and call --> meta
-  user -. phone call .-> twilio
+  user -- phone call --> sip
+  user -- forwarded bill --> mail
+  mail -- email handler, web/worker.ts --> web
+  web -- /email --> srv
   meta -- webhook /meta --> srv
   srv -- call events --> bot
   bot -- brief and tool calls --> srv
   bot <-- call audio, WebRTC --> meta
-  twilio -. audio .-> srv
-  twilio -. audio .-> bridge
-  bridge -.-> live
+  sip -- audio --> bot
   srv -- /api/audit, /api/reply --> web
   web --> flash
   srv --> flash
+  srv -- Gmail, Drive, Calendar --> composio[Composio]
   bot --> live
   web -- voice in the browser --> live
 ```
 
-There are four ways in, and one agent behind them.
+There are five ways in, and one agent behind them.
 
 | Way in | Path |
 |---|---|
-| Website | The page posts the document to `/api/audit`. The result streams back as it is found. |
+| Website | The landing page's buttons say "Chat with Pariti on WhatsApp" (`/wa` opens wa.me with Pariti's number and "Hi Pariti!"). "Talk to Pariti" (`app/talk.tsx`) is not on it at the moment. |
 | WhatsApp chat | Meta posts each message to `voice/server.ts` (`/meta`). An agent with tools decides what to do and answers in the chat. |
 | WhatsApp call | Meta posts the caller's WebRTC offer. The server forwards it to `voice/agent/bot.py`, which answers the call and runs Gemini Live. |
-| Phone call | Twilio streams the call to `voice/server.ts` (or to the Rust bridge in `bridge/`). Waiting for a phone number. |
+| Phone call | The Zadarma SIP line rings `voice/agent/bot.py` (Pipecat), the same voice agent as WhatsApp calls. |
+| Email | Bills forwarded to the person's own `bills+<id>@pariti.co` reach the website Worker's `email()` handler (`web/worker.ts`), which posts the raw message to the server (`/email`). The server parses it (postal-mime), feeds PDFs and pictures to the document check and tells the person on WhatsApp. |
 
 ### The parts
 
 - `web/`: the site, on Cloudflare Workers.
+  - `public/index.html`: the landing page, the designer's HTML file served unchanged (a rewrite in `next.config.ts` maps `/` to it). To update it, replace the file with a new export.
   - `app/api/audit/route.ts`: three steps on Gemini Flash. Read the document into a fixed shape, research prices and law with Google Search, then write the verdicts and the messages.
   - `app/api/reply/route.ts`: reads the other side's answer and writes the next move.
   - `app/api/voice/route.ts` and `app/talk.tsx`: "Talk to Pariti". The server hands the browser a single-use pass, and the browser talks to Gemini Live directly.
   - `lib/schema.ts`: the data shapes and all arithmetic. The model never adds up money.
-- `voice/server.ts` and `voice/whatsapp.ts`: the chat agent.
-  - A tool loop on Gemini Flash. Tools: `check_document`, `message_for_other_side`, `read_their_reply`, `remember`, `call_customer`, `call_other_side`.
-  - `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
-  - One conversation and one memory for each phone number, kept in a file on a Docker volume.
-  - `voice/google.ts`: Gmail, Drive and Calendar through Composio (free tier, plain REST, no Google app of our own), connected per person from the settings page (`/google/start`, `/google/callback`). Composio keeps one connection per toolkit, so the sign-in chains three Composio pages (Gmail, then Drive, then Calendar). Tools: `search_email`, `read_email`, `check_email_attachment`, `draft_email_reply` (a draft, never sent), `search_drive`, `check_drive_file`, `upcoming_events`, `add_calendar_event`. Set `COMPOSIO_API_KEY`.
+- `voice/agent.ts`: the chat agent, built on [Mastra](https://mastra.ai). Our own code is the prompt and Pariti's own tools; the rest is the framework.
+  - Mastra `Agent` on Gemini Flash (AI SDK Google provider, `GEMINI_TEXT_MODEL`). Up to 12 tool steps per turn; the last step must be a written reply.
+  - Mastra `Memory` in a LibSQL file (`voice/.data/pariti.db`, the Docker volume). One thread per phone number (last 30 messages) and resource-scoped working memory per person: name, lasting facts, and their deals (what, other side, cost, renewal, status from a fixed set: found, checking, waiting_for_them, negotiating, agreed, no_deal, dropped; `agreed` needs the other side's words as evidence). Settings, the checked document and the Google address sit in the thread's metadata.
+  - Pariti's tools (Mastra `createTool`): `track_deal`, `follow_up`, `check_document`, `message_for_other_side`, `read_their_reply`, `call_customer`, `call_other_side`. `check_document` and `read_their_reply` call the website's routes, so chat and site give the same result.
+  - Google through [Composio](https://composio.dev)'s Mastra provider: a fixed set of Gmail, Drive and Calendar tools per person (Composio user id = phone digits): fetch and read email, get attachments, create a draft (never send), find and download Drive files, list and create calendar events. A file from Gmail or Drive goes to `check_document` by its download link. Connected from the settings page (`/google/start`, `/google/callback`); Composio keeps one connection per toolkit, so the sign-in chains three Composio pages. Set `COMPOSIO_API_KEY`.
+  - Memory: Mastra Memory per person: the last 30 messages, resource-scoped working memory (name, facts, deals) shared by chat, calls, email and documents, and semantic recall (`LibSQLVector` in the same file, Gemini `gemini-embedding-001` embeddings, top 3 older matches). The dashboard shows facts and deals and deletes each one.
+  - Bills found without asking: when Google is connected the server turns on two Composio triggers for the person (`GMAIL_NEW_GMAIL_MESSAGE` with a bills query, `GOOGLEDRIVE_NEW_FILE_MATCHING_QUERY_TRIGGER` for PDFs), which Composio posts to `/composio` (verified with the project's webhook secret). A daily run of the `follow-up` workflow (`scan: true`) looks back over 30 days as a backstop (newest email per sender, at most three reviews a day). Each email or file is reviewed once: it is loaded as the document, the agent runs `check_document` quietly, saves the deal and sends one proposal with reply buttons ("Yes, negotiate" / "Not now", a Meta interactive message). On yes it drafts the email to the provider in Gmail (never sent), offers a call and plans a follow-up. Not a bill: it stays silent.
+  - Weekly check-in: a person with open deals always has one planned run of the same `follow-up` workflow with `weekly: true` (every `WEEKLY_HOURS`, default 168). It wakes the agent with their open deals; the agent writes one short summary and next step on WhatsApp, and the next check-in is planned. Nothing open: no check-in.
+  - Onboarding call: onboarding happens in the WhatsApp chat itself (name, then each bill: provider, cost, renewal; voice notes work, Gemini transcribes them). Pariti offers the call early ("call me", the call button, or "Call me now" on `/app`). The voice agent interviews them (phone, internet, energy, insurance, rent, subscriptions: provider, cost, renewal, goal) and saves each with `track_deal` and `remember`. When the call ends, whoever hung up, `bot.py` sends the transcript to the server, which runs it as a turn of the chat agent: it saves anything missed into working memory and deals and writes the next step on WhatsApp. The chat continues from there.
+  - Follow-ups are Mastra workflow runs: `follow-up` sleeps until the time is due (`sleepUntil`), then runs the agent with "[Your own follow-up is due: …]" and sends its answer on WhatsApp. `follow_up` starts a run; a new one for the same deal cancels the old. After every turn an output processor plans a follow-up in two days for each open deal that has none, so no deal is left without a next step.
+  - Durability: runs are stored in the LibSQL file. On start the server calls `startWorkers()` and `restartAllActiveWorkflowRuns()`; Mastra's recovery loop (every 20 s) restarts a sleeping run once the lease of the stopped process has expired (15 s), and the run fires at its time, or at once if that time passed while the server was down. Tested by stopping a process with a sleeping run and starting another. One server process per LibSQL file: Mastra's in-process event bus does not support several instances on one store. Chats kept by the old agent in `chats.json` are not imported.
+- `voice/whatsapp.ts`: channel glue: Meta webhook parsing and sending, media download, voice note transcription, the email ingest, the settings link and the Google sign-in hand-off. Outside WhatsApp's 24-hour window Meta refuses free messages (error 131047, reported on the webhook as a failed status): the server then sends the template in `META_TEMPLATE` and logs it; without one it logs that the message was not delivered.
+- `voice/server.ts`: the HTTP server, [Hono](https://hono.dev) on Node: `/meta`, `/settings`, `/account`, `/google/*`, `/voice/brief` and `/voice/tool` for the voice agent, `/call-me`, `/email`. Mastra's own server routes were not used: its server adapter also mounts Mastra's built-in `/api/agents`, `/api/memory` and `/api/workflows` routes, which would expose everyone's memory without our own auth. With `DEV_URL` and `DEV_NUMBERS` set, production forwards Meta events of tester numbers to the dev server (shared number, see docs/development.md).
 - `voice/agent/bot.py`: the voice agent, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
   - Pipecat's WhatsApp transport answers the call and carries the audio. Gemini Live listens and speaks.
-  - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory, document findings). It passes every tool call back to the server.
+  - It holds no logic of its own. At the start of a call it asks the server for the caller's brief (instructions, memory and deals from Mastra, document findings, tools as JSON schemas). It passes every tool call back to the server, which runs the same Mastra and Composio tools as the chat.
   - It opens in Hungarian for +36 numbers and in English for others, then follows the caller.
   - It also places calls on WhatsApp (`/dial`): the server first asks the other side "may Pariti call you?", and rings them when they tap allow. Meta permits that request only after they wrote to the number in the last 24 hours.
 - Phone line: with a SIP account (`SIP_USER`, `SIP_PASSWORD`, Zadarma by default) the same voice agent answers calls to the number and places calls from it, through Pipecat's SIP transport. The agent then rings the other side on the phone instead of asking on WhatsApp.
-- `bridge/`: a Rust phone bridge between Twilio and Gemini Live, with the model session opened while the phone rings. See `bridge/README.md`.
+- `bridge/`: an earlier Rust phone bridge for Twilio, not used. See `bridge/README.md`.
 - Settings page (`web/app/settings`): write “settings” to Pariti on WhatsApp and it sends a private link, signed with `VOICE_SECRET` and valid for 7 days. There the person picks the call voice and language, sees what Pariti remembers and the conversation, forgets single facts or deletes everything.
+- Website account (`web/app/app`, Clerk): the WhatsApp number is the account. On first contact the server finds or creates a Clerk user for the number (Backend API, `external_id` = the phone digits, placeholder email `<digits>@whatsapp.pariti.co`, no password). Writing “dashboard” (or the agent's `send_dashboard_link` tool) sends a Clerk sign-in token as `/app/welcome?ticket=…`, which signs them in (`signIn.ticket`) and opens `/app`. The website sends the Clerk user id with `VOICE_SECRET`; the server reads the number from the user's `external_id`. There is no sign-in form: `/app` asks anyone else to message Pariti. Deleting everything also deletes the Clerk user. The server needs `CLERK_SECRET_KEY`.
 - `voice/plain.ts`, `web/lib/plain.ts`: plain-language rules for everything a customer reads or hears, adapted from [SimpleEnglish](https://github.com/AminBlg/SimpleEnglish) (MIT).
 
 ### Rules the agent keeps
@@ -127,6 +140,16 @@ There are four ways in, and one agent behind them.
 - It writes to the customer. The customer sends messages to the other side.
 - It says it is an AI at the start of every call.
 - It gives information, not legal advice, and promises no result.
+
+## Develop
+
+Full guide, including the shared dev copy and where every key lives: [docs/development.md](docs/development.md).
+
+- In GitHub Codespaces: Code → Codespaces → Create codespace. The keys come from the repository's Codespaces secrets (listed in `.devcontainer/devcontainer.json`); `./dev setup` runs by itself and writes every one that is set into `voice/.env` and `web/.env.local`, then `./dev`. `WEB_URL` and `PUBLIC_URL` stay on localhost. The live WhatsApp number's and phone line's keys (`META_TOKEN`, `META_PHONE_ID`, `SIP_USER`, `SIP_PASSWORD`) are copied only with `DEV_WHATSAPP=1`, so a local server does not answer the live number.
+- On a laptop (Node 24): `./dev setup` (asks for a Gemini key once; get one free at https://aistudio.google.com/apikey), then:
+  - `./dev`: the site on http://localhost:3000 and the agent server on http://localhost:8787
+  - `./dev chat`: talk to the agent in the terminal, as if on WhatsApp
+- Website sign-in (Clerk) is optional. Put `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` (Clerk dashboard → API keys) in `web/.env.local`. Without them the site has no `/app`, and works as before. The publishable key is built into the page, so the deploy passes it to the build; `CLERK_SECRET_KEY` is a Worker secret. Both come from GitHub secrets of the same names.
 
 ## Run
 
@@ -143,12 +166,14 @@ Agent, on a server with a public address:
 
 ```
 cd voice
-cp .env.example .env         # Meta, Gemini and Twilio settings, PUBLIC_URL, VOICE_SECRET
+cp .env.example .env         # Meta, Gemini, SIP and Composio settings, PUBLIC_URL, VOICE_SECRET
 docker compose up -d                    # images built from main by GitHub Actions
 docker compose --profile caddy up -d    # also serve HTTPS with Caddy: set PUBLIC_HOST, needs free ports 80/443
 ```
 
 Point the Meta app's webhook at `PUBLIC_URL/meta` and subscribe to `messages` and `calls`. Set the website's `VOICE_URL` secret to `PUBLIC_URL`.
+
+Email in: in Cloudflare, pariti.co → Email Routing → Settings: turn on Subaddressing; Routing rules → Custom address `bills@pariti.co` → action "Send to a Worker" → `haggle`. Then `bills+<anything>@pariti.co` reaches the Worker's `email()` handler.
 
 Agent, on a laptop:
 

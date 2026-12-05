@@ -2,9 +2,16 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "haggle", // the Worker's internal id: the deploy key is limited to it
   "account_id": "53f45abe9550f62856af4475880e0a77",
-  "main": ".open-next/worker.js",
+  "main": "worker.ts", // wraps .open-next/worker.js and adds the email handler
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "binding": "ASSETS", "directory": ".open-next/assets" },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // The test copy, deployed from the dev branch: wrangler deploy --env dev
+  "env": {
+    "dev": {
+      "name": "pariti-dev",
+      "routes": [{ "pattern": "dev.pariti.co", "custom_domain": true }]
+    }
+  }
 }

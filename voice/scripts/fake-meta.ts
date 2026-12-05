@@ -24,7 +24,8 @@ import { createHmac } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEMO_FILE, DEMO_NUMBER, seed } from "./seed-demo.ts";
+import { rmSync } from "node:fs";
+import { DEMO_NUMBER, seed } from "./seed-demo.ts";
 
 const args = process.argv.slice(2);
 const LIVE = args.includes("--live");
@@ -34,7 +35,12 @@ const scenario = args.find((a) => !a.startsWith("--"));
 const PORT = Number(process.env.HARNESS_PORT ?? 8799);
 
 // Never the real chats, never the real Meta number.
-process.env.CHATS_FILE = DEMO_FILE;
+// A fresh database for every run (agent.ts keeps people, deals and follow-ups in DATA_DIR/pariti.db).
+const DATA_DIR = fileURLToPath(new URL("../.data/harness-db/", import.meta.url));
+rmSync(DATA_DIR, { recursive: true, force: true });
+process.env.DATA_DIR = DATA_DIR;
+process.env.DEV_URL = ""; // never forward anything to the dev server
+process.env.DEMO_COMMAND = "1";
 process.env.PORT = String(PORT);
 process.env.META_PHONE_ID = "FAKE_PHONE_ID";
 process.env.META_TOKEN = "fake-token";
@@ -46,12 +52,11 @@ const CARD_DIR = fileURLToPath(new URL("../.data/harness-cards/", import.meta.ur
 mkdirSync(CARD_DIR, { recursive: true });
 let dialRef = "";
 if (!LIVE) process.env.GEMINI_API_KEY = "stub-not-a-key";
-seed(DEMO_FILE, HU ? "Hungarian" : "English");
 
 // ---- Outgoing: every call to graph.facebook.com is printed and answered here.
 const outbox: any[] = [];
 let uploads = 0;
-let thinking = 0; // live model calls in flight
+let thinking = 0; // requests in flight to the model or the card site
 const realFetch = globalThis.fetch;
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const dim = (s: string) => (tty ? `\x1b[2m${s}\x1b[0m` : s);
@@ -88,16 +93,24 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     return Response.json({ messaging_product: "whatsapp", contacts: [{ wa_id: DEMO_NUMBER }], messages: [{ id: `wamid.OUT${outbox.length}` }] });
   }
-  if (!LIVE && url.includes("generativelanguage.googleapis.com")) return Response.json(await stubModel(JSON.parse(String(init?.body ?? "{}"))));
-  if (url.includes("generativelanguage.googleapis.com")) {
-    thinking++; // a live model call: the harness waits for it before moving on
-    try {
-      return await realFetch(input, init);
-    } finally {
-      thinking--;
-    }
+  if (!LIVE && url.includes("generativelanguage.googleapis.com")) {
+    const req = JSON.parse(String(init?.body ?? "{}"));
+    // Memory recall asks for embeddings: any fixed vector will do for the stand-in.
+    if (/:batchEmbedContents/.test(url)) return Response.json({ embeddings: (req.requests ?? [{}]).map(() => ({ values: Array(768).fill(0.01) })) });
+    if (/:embedContent/.test(url)) return Response.json({ embedding: { values: Array(768).fill(0.01) } });
+    const out = await stubModel(req);
+    if (/:streamGenerateContent/.test(url))
+      return new Response(`data: ${JSON.stringify({ ...out, usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    return Response.json({ ...out, usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } });
   }
-  return realFetch(input, init);
+  // Anything else (the live model, the card site): the harness waits for it before the next step.
+  if (url.startsWith(`http://127.0.0.1:${PORT}`)) return realFetch(input, init);
+  thinking++;
+  try {
+    return await realFetch(input, init);
+  } finally {
+    thinking--;
+  }
 }) as typeof fetch;
 
 function show(body: any) {
@@ -151,10 +164,12 @@ export const FAKE_OUTCOME = {
   summary: "Yettel offered two prices for the same 20 GB plan; they need an answer within a week.",
   quoted_price: 7490,
   currency: "HUF",
+  // The negotiator's offer shape (voice/negotiator.ts NEGOTIATION_OUTCOME).
   offers: [
-    { price: 7490, currency: "HUF", permanent: true, lock_in_months: null, note: "Same 20 GB, cancel any time" },
-    { price: 6990, currency: "HUF", permanent: true, lock_in_months: 12, note: "Same 20 GB, 12-month loyalty contract" },
+    { plan: "Same 20 GB", monthly_price: 7490, currency: "HUF", loyalty_months: 0, one_time_cost: 0, changes: "Nothing else changes; cancel any time", valid_until: "12 December 2026", in_writing: true },
+    { plan: "Same 20 GB", monthly_price: 6990, currency: "HUF", loyalty_months: 12, one_time_cost: 0, changes: "12-month loyalty contract", valid_until: "12 December 2026", in_writing: true },
   ],
+  blocker: "none",
 };
 async function callEnds(outcome: object = FAKE_OUTCOME) {
   if (!dialRef) return console.log("No call was placed yet.");
@@ -184,7 +199,7 @@ async function tapOn(which: string | number) {
 // Wait until the bot has answered (live: up to 2 minutes for the model) and then been quiet for a moment.
 async function settle(quiet = LIVE ? 3000 : 700, from = outbox.length) {
   const deadline = Date.now() + (LIVE ? 120_000 : 10_000);
-  while (LIVE && outbox.length === from && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+  while ((LIVE || thinking > 0) && outbox.length === from && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
   let n = outbox.length;
   let still = 0;
   while ((still < quiet || thinking > 0) && Date.now() < deadline) {
@@ -254,7 +269,7 @@ async function stubModel(req: any) {
   }
   if (said.startsWith("[They approved accepting")) return reply([call("follow_up", { deal_id: Number(deal), in_hours: 24 * 30, why: "Check that the next bill shows the new price." })]);
   if (said.startsWith("[They approved draft")) return reply([call("follow_up", { deal_id: Number(deal), in_hours: 24, why: "Check whether they answered the approved message." })]);
-  if (said.startsWith("[They approved the call")) return reply([{ text: `${tag} ${hu ? "Elküldtem nekik WhatsAppon a kérést, hogy felhívhassuk őket. Amint elfogadják, indul a hívás, és utána szólok." : "I've asked them on WhatsApp for permission to call. As soon as they tap allow, the call starts, and I'll tell you how it went."}` }]);
+  if (said.startsWith("[The person approved the call")) return reply([{ text: `${tag} ${hu ? "Elküldtem nekik WhatsAppon a kérést, hogy felhívhassuk őket. Amint elfogadják, indul a hívás, és utána szólok." : "I've asked them on WhatsApp for permission to call. As soon as they tap allow, the call starts, and I'll tell you how it went."}` }]);
   if (said.startsWith("[")) return reply([{ text: `${tag} ${said.slice(0, 120)}` }]);
   return reply([{ text: `${tag} You wrote: ${said.slice(0, 200)}` }]);
 }
@@ -262,8 +277,9 @@ async function stubModel(req: any) {
 // ---- Run
 const { whatsapp } = await import("../whatsapp.ts");
 await import("../server.ts");
+await seed(HU ? "Hungarian" : "English");
 await new Promise((r) => setTimeout(r, 300));
-console.log(dim(`fake Meta → http://127.0.0.1:${PORT}/meta · person +${DEMO_NUMBER} (DEMO DATA) · model: ${LIVE ? "Gemini (live)" : "scripted stand-in"} · chats: ${DEMO_FILE}`));
+console.log(dim(`fake Meta → http://127.0.0.1:${PORT}/meta · person +${DEMO_NUMBER} (DEMO DATA) · model: ${LIVE ? "Gemini (live)" : "scripted stand-in"} · data: ${DATA_DIR}`));
 
 const step = async (f: () => Promise<unknown>) => {
   const from = outbox.length;
@@ -295,6 +311,11 @@ const flows: Record<string, () => Promise<void>> = {
     await flows["call-result"]();
     await step(() => tapOn(1)); // A
     await step(() => tapOn(1)); // Approve the yes
+  },
+  async "demo-command"() {
+    // DEMO_COMMAND=1 (the dev server): "demo" loads the five DEMO deals into the person's own list, "demo off" removes only them.
+    await step(() => say("demo off"));
+    await step(() => say("demo"));
   },
   async edit() {
     await step(() => say(HU ? "szerződéseim" : "my deals"));
